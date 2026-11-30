@@ -138,3 +138,8 @@ Route::delete('/parties/{customer}', [PartyController::class, 'destroy'])
     ->middleware('throttle:30,1')
     ->name('parties.destroy')
     ->missing($missingPartyCallback);
+
+// Order pipeline UI (demo page, a single static HTML file)
+Route::get('/orders', function () {
+    return response()->file(public_path('order-ui/index.html'));
+})->name('orders.index');
