@@ -123,6 +123,47 @@ class Customer extends Model
     }
 
     /**
+     * Jewelry orders relationship.
+     */
+    public function orders(): HasMany
+    {
+        return $this->hasMany(Order::class, 'customer_id');
+    }
+
+    /**
+     * Order view compatibility accessors (NOT in $appends so Bhav Booking JSON is unchanged).
+     */
+    public function getCustoFullNameAttribute(): string
+    {
+        return (string) $this->name;
+    }
+
+    public function getCustoFoneAttribute(): ?string
+    {
+        return $this->mobile;
+    }
+
+    public function getCustoNumAttribute(): string
+    {
+        return (string) $this->customer_no;
+    }
+
+    public function getSupplierNameAttribute(): ?string
+    {
+        return $this->party_type === 'SUPPLIER' ? $this->name : null;
+    }
+
+    public function getSupplierNumAttribute(): ?string
+    {
+        return $this->party_type === 'SUPPLIER' ? $this->customer_no : null;
+    }
+
+    public function getMobileNoAttribute(): ?string
+    {
+        return $this->mobile;
+    }
+
+    /**
      * Generate the next sequential customer number (e.g. CUST-0001).
      */
     public static function generateNextCustomerNo(bool $lock = false): string
