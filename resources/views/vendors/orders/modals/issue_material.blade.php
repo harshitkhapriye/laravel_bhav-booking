@@ -349,7 +349,8 @@
                             <select name="bank_id" id="bank_id" class="karigar-input input-bank" style="padding: 0 10px; cursor: pointer;">
                                 <option value="">-- Select Bank --</option>
                                 @php
-                                    $banks = \App\Models\Banking::where('shop_id', auth()->user()->shop_id)->get();
+                                    // NEW ADDITION (myapp10): fallback to config('shop.id', 1) when unauthenticated
+                                    $banks = \App\Models\Banking::where('shop_id', auth()->check() ? auth()->user()->shop_id : config('shop.id', 1))->get();
                                 @endphp
                                 @foreach($banks as $b)
                                     <option value="{{ $b->id }}">{{ $b->name }}</option>

@@ -69,8 +69,6 @@ class Order extends Model
 
     protected $casts = [
         'shop_id' => 'integer',
-        'order_date' => 'date:Y-m-d',
-        'delivery_date' => 'date:Y-m-d',
         'is_urgent' => 'boolean',
         'metal_rate' => 'decimal:2',
         'making_rate' => 'decimal:2',
@@ -165,6 +163,44 @@ class Order extends Model
     public function creator(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by');
+    }
+
+    /**
+     * Format order_date as Y-m-d string so <input type="date"> values render cleanly in edit views.
+     */
+    public function getOrderDateAttribute($value): ?string
+    {
+        if ($value instanceof \DateTimeInterface) {
+            return $value->format('Y-m-d');
+        }
+
+        return $value ? substr((string) $value, 0, 10) : null;
+    }
+
+    public function setOrderDateAttribute($value): void
+    {
+        $this->attributes['order_date'] = $value instanceof \DateTimeInterface
+            ? $value->format('Y-m-d')
+            : ($value ? substr((string) $value, 0, 10) : null);
+    }
+
+    /**
+     * Format delivery_date as Y-m-d string so <input type="date"> values render cleanly in edit views.
+     */
+    public function getDeliveryDateAttribute($value): ?string
+    {
+        if ($value instanceof \DateTimeInterface) {
+            return $value->format('Y-m-d');
+        }
+
+        return $value ? substr((string) $value, 0, 10) : null;
+    }
+
+    public function setDeliveryDateAttribute($value): void
+    {
+        $this->attributes['delivery_date'] = $value instanceof \DateTimeInterface
+            ? $value->format('Y-m-d')
+            : ($value ? substr((string) $value, 0, 10) : null);
     }
 
     /**

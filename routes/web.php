@@ -143,3 +143,5 @@ Route::delete('/parties/{customer}', [PartyController::class, 'destroy'])
 Route::get('/orders', function () {
     return response()->file(public_path('order-ui/index.html'));
 })->name('orders.index');
+
+require __DIR__.'/orders.php';

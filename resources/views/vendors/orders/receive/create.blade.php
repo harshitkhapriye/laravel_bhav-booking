@@ -50,6 +50,8 @@
                     <form id="createOrderForm" action="{{ $isEdit ? route('vendor.orders.update', $order->id) : route('vendor.orders.store') }}" method="POST"
                         enctype="multipart/form-data" autocomplete="off">
                         @csrf
+                        {{-- NEW ADDITION (myapp10): idempotency token for double-submit protection --}}
+                        <input type="hidden" name="request_token" id="request_token" value="{{ (string) \Illuminate\Support\Str::uuid() }}">
                         <input type="hidden" name="custo" id="custo_id" value="{{ $isEdit ? $order->custo_id : '' }}">
                         <input type="hidden" name="order_unique" id="order_unique"
                             value="{{ $isEdit ? $order->order_unique : 'ORD-' . mt_rand(100000, 999999) }}">

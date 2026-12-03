@@ -584,8 +584,10 @@
 
         $('#item_net_wt').val(formatIndianNumber(net.toFixed(3)));
 
-        let fine = (window.fineCalculationMethod === 'tunch_plus_wastage' || window.fineCalculationMethod === 'wastage_only')
-            ? wastage
+        // NEW ADDITION (myapp10): read OrderSetting fine_formula (tunch_wastage | tunch)
+        let fineFormula = (window.JU_ORDER_SET && window.JU_ORDER_SET.fine_formula) || window.fineCalculationMethod || 'tunch_wastage';
+        let fine = (fineFormula === 'tunch')
+            ? (net * (touch / 100))
             : ((net * (touch / 100)) + wastage);
         $('#item_fine_wt').val(formatIndianNumber(fine.toFixed(3)));
     });
@@ -1036,20 +1038,32 @@
         }
     });
 
+    // NEW ADDITION (myapp10): shared Order setting rounding helper (1 or 10)
+    function roundByOrderSetting(amt) {
+        const orderAmountRound = String((window.JU_ORDER_SET && window.JU_ORDER_SET.amount_round) || '1');
+        return orderAmountRound === '10' ? (Math.round(amt / 10) * 10) : Math.round(amt);
+    }
+
     function renderItemList() {
+        // NEW ADDITION (myapp10): shared Order setting helpers for making_weight_basis & amount_round
+        const orderMakingBasis = (window.JU_ORDER_SET && window.JU_ORDER_SET.making_weight_basis) || 'gross';
         let html = '';
         items.forEach((it, index) => {
             const isEditing = it.id === editingId;
             const isAssigned = it.status === 'in_process';
+            const qty = parseInt(it.qty) || 1;
+            const basisWt = (orderMakingBasis === 'net') ? (parseFloat(it.net) || 0) : (parseFloat(it.gross) || 0);
             
             let rowMaking = 0;
             if (it.making_type === 'per_piece') {
-                rowMaking = (it.making * it.qty) + it.labor;
+                rowMaking = (it.making * qty) + (it.labor * qty);
             } else if (it.making_type === 'per_gram') {
-                rowMaking = (it.making * it.gross * it.qty) + it.labor;
+                rowMaking = (it.making * basisWt * qty) + (it.labor * qty);
             } else { // fixed
-                rowMaking = it.making + it.labor;
+                rowMaking = it.making + (it.labor * qty);
             }
+            const rawRowTotal = (it.fine * it.rate * qty) + rowMaking;
+            const roundedRowTotal = roundByOrderSetting(rawRowTotal);
             
             let badgeHtml = '';
             if (isAssigned) {
@@ -1118,7 +1132,7 @@
                                         Metal: ₹${(it.fine * it.qty * it.rate).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                     </div>
                                     <div class="fw-900 text-dark" style="font-size: 1.1rem;">
-                                        ₹${((it.fine * it.rate * it.qty) + rowMaking).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                        ₹${roundedRowTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                     </div>
                                 </div>
                             </td>
@@ -1402,8 +1416,10 @@
         let net = parseIndianNumber($('#item_net_wt').val());
         let wastage = parseIndianNumber($('#item_wastage_per').val());
         let touch = parseIndianNumber(touchField.val());
-        let fine = (window.fineCalculationMethod === 'tunch_plus_wastage' || window.fineCalculationMethod === 'wastage_only')
-            ? wastage
+        // NEW ADDITION (myapp10): read OrderSetting fine_formula (tunch_wastage | tunch)
+        let fineFormula = (window.JU_ORDER_SET && window.JU_ORDER_SET.fine_formula) || window.fineCalculationMethod || 'tunch_wastage';
+        let fine = (fineFormula === 'tunch')
+            ? (net * (touch / 100))
             : ((net * (touch / 100)) + wastage);
         $('#item_fine_wt').val(fine > 0 ? fine.toFixed(3) : '0.000');
         calculateFinalTotal();
@@ -1778,21 +1794,26 @@
         let totalMakingOnly = 0;
         let totalQty = 0;
 
+        // NEW ADDITION (myapp10): apply OrderSetting making_weight_basis & amount_round
+        const orderMakingBasis = (window.JU_ORDER_SET && window.JU_ORDER_SET.making_weight_basis) || 'gross';
+        const roundItemAmt = roundByOrderSetting;
+
         items.forEach(it => {
             if (editingId && it.id === editingId) return; // Exclude current editing item to prevent double counting
             
             let qty = parseInt(it.qty) || 1;
+            let basisWt = (orderMakingBasis === 'net') ? (parseFloat(it.net) || 0) : (parseFloat(it.gross) || 0);
             totalFine += it.fine * qty;
             let itemMetalValue = (it.fine * (it.rate || 0));
             let itemMakingTotal = 0;
             if (it.making_type === 'per_piece') {
-                itemMakingTotal = (it.making * qty) + it.labor;
+                itemMakingTotal = (it.making * qty) + (it.labor * qty);
             } else if (it.making_type === 'per_gram') {
-                itemMakingTotal = (it.making * it.gross * qty) + it.labor;
+                itemMakingTotal = (it.making * basisWt * qty) + (it.labor * qty);
             } else { // fixed
-                itemMakingTotal = it.making + it.labor;
+                itemMakingTotal = it.making + (it.labor * qty);
             }
-            totalMakingAndMetalValue += (itemMetalValue * qty) + itemMakingTotal;
+            totalMakingAndMetalValue += roundItemAmt((itemMetalValue * qty) + itemMakingTotal);
             totalMakingOnly += itemMakingTotal;
             totalQty += qty;
         });
@@ -1801,6 +1822,7 @@
         let currentNet = parseIndianNumber($('#item_net_wt').val());
         let currentMakingTotal = 0;
         let currentMetalValue = 0;
+        let currentRoundedItemTotal = 0;
 
         if (currentGross > 0) {
             let currentFine = parseIndianNumber($('#item_fine_wt').val());
@@ -1808,6 +1830,7 @@
             let currentMakingType = $('#item_making_type').val();
             let currentLabor = parseIndianNumber($('#item_labor').val());
             let currentQty = parseInt($('#item_qty').val()) || 1;
+            let currentBasisWt = (orderMakingBasis === 'net') ? currentNet : currentGross;
 
             totalFine += currentFine * currentQty;
             currentMetalValue = currentFine * perGramRate * currentQty;
@@ -1815,10 +1838,11 @@
             if (currentMakingType === 'per_piece') {
                 currentMakingTotal = (currentMakingVal * currentQty) + (currentLabor * currentQty);
             } else if (currentMakingType === 'per_gram') {
-                currentMakingTotal = (currentMakingVal * currentGross * currentQty) + (currentLabor * currentQty);
+                currentMakingTotal = (currentMakingVal * currentBasisWt * currentQty) + (currentLabor * currentQty);
             } else { // fixed
                 currentMakingTotal = currentMakingVal + (currentLabor * currentQty);
             }
+            currentRoundedItemTotal = roundItemAmt(currentMetalValue + currentMakingTotal);
             totalQty += currentQty;
         }
 
@@ -1826,7 +1850,7 @@
         $('#total_fine_display').val(formatIndianNumber(totalFine.toFixed(3)));
         $('#total_making_charges').val(formatIndianNumber((totalMakingOnly + currentMakingTotal).toFixed(2)));
 
-        let finalPayable = totalMakingAndMetalValue + currentMetalValue + currentMakingTotal;
+        let finalPayable = totalMakingAndMetalValue + currentRoundedItemTotal;
         let misc = parseIndianNumber($('#misc_charges').val());
         finalPayable += misc;
 
@@ -1865,11 +1889,12 @@
             advSilverRateGram = (typeof window.metalRates !== 'undefined' && window.metalRates.silver) ? window.metalRates.silver : globalSilverRate;
         }
 
+        // NEW ADDITION (myapp10): use same amount_round setting for metal advance fallback
         if (goldAdvValue <= 0 && goldAdvWt > 0) {
-            goldAdvValue = Math.round(goldAdvWt * advGoldRateGram);
+            goldAdvValue = roundByOrderSetting(goldAdvWt * advGoldRateGram);
         }
         if (silverAdvValue <= 0 && silverAdvWt > 0) {
-            silverAdvValue = Math.round(silverAdvWt * advSilverRateGram);
+            silverAdvValue = roundByOrderSetting(silverAdvWt * advSilverRateGram);
         }
 
         if (goldAdvWt > 0 && silverAdvWt > 0 && metalAdvType !== 'both') {
@@ -2220,6 +2245,15 @@
             },
             success: function (res) {
                 if (res.status === 'success') {
+                    // NEW ADDITION (myapp10): regenerate request_token after each successful save
+                    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+                        $('#request_token').val(window.crypto.randomUUID());
+                    } else {
+                        $('#request_token').val('xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+                            var r = Math.random() * 16 | 0, v = c === 'x' ? r : (r & 0x3 | 0x8);
+                            return v.toString(16);
+                        }));
+                    }
                     $("#full_page_loader").fadeOut(200);
                     toastr.success(res.message);
                     
@@ -2466,7 +2500,8 @@
             $("#gold_adv_rate").data('rate-unit', unitVal);
         }
 
-        const amount = unitVal > 0 ? Math.round(fine * (rate / unitVal)) : 0;
+        // NEW ADDITION (myapp10): use same amount_round setting for gold advance amount
+        const amount = unitVal > 0 ? roundByOrderSetting(fine * (rate / unitVal)) : 0;
         $("#gold_adv_amount").val(amount > 0 ? amount.toFixed(2) : '');
         calculateFinalTotal();
         if (typeof updateMetalAdvTabBadges === 'function') {
@@ -2699,7 +2734,8 @@
             $("#silver_adv_rate").data('rate-unit', unitVal);
         }
 
-        const amount = unitVal > 0 ? Math.round(fine * (rate / unitVal)) : 0;
+        // NEW ADDITION (myapp10): use same amount_round setting for silver advance amount
+        const amount = unitVal > 0 ? roundByOrderSetting(fine * (rate / unitVal)) : 0;
         $("#silver_adv_amount").val(amount > 0 ? amount.toFixed(2) : '');
         calculateFinalTotal();
         if (typeof updateMetalAdvTabBadges === 'function') {

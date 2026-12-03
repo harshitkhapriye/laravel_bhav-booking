@@ -262,10 +262,16 @@ class PartyController extends Controller
 
     /**
      * Delete the specified party from storage.
-     * Only allowed if the party has no bhav bookings and no family members.
+     * Only allowed if the party has no orders, no bhav bookings, and no family members.
      */
     public function destroy(Customer $customer): JsonResponse
     {
+        if ($customer->orders()->exists()) {
+            return response()->json([
+                'message' => 'This party has orders and cannot be deleted',
+            ], 422);
+        }
+
         $hasBookings = $customer->bhavBookings()->exists();
         $hasFamily = $customer->familyMembers()->exists();
 

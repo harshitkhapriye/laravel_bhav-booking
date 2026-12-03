@@ -88,12 +88,18 @@
     /* --- item amount of the item being filled (same formula as the old running total) --- */
     function itemAmt() {
         var gross = num('#item_gross_wt'); if (gross <= 0) { $('#ju_item_amt').text('₹0'); return; }
+        var net = num('#item_net_wt');
+        // NEW ADDITION (myapp10): read OrderSetting making_weight_basis & amount_round
+        var ordSet = window.JU_ORDER_SET || {};
+        var basisWt = ordSet.making_weight_basis === 'net' ? net : gross;
         var metal = String($('#item_metal_type').val() || 'gold').toLowerCase(), karat = $('#item_purity_karat').val();
         var unit = (typeof window.getMetalRateUnit === 'function') ? (window.getMetalRateUnit(metal, karat) || 1) : 1;
         var perGram = num('#metal_rate_global') / unit, fine = num('#item_fine_wt'), qty = parseInt($('#item_qty').val()) || 1;
         var mk = num('#item_making'), lb = num('#item_labor'), type = $('#item_making_type').val(), mkTotal;
-        if (type === 'per_piece') mkTotal = mk * qty + lb * qty; else if (type === 'per_gram') mkTotal = mk * gross * qty + lb * qty; else mkTotal = mk + lb * qty;
-        $('#ju_item_amt').text(inr(fine * perGram * qty + mkTotal));
+        if (type === 'per_piece') mkTotal = mk * qty + lb * qty; else if (type === 'per_gram') mkTotal = mk * basisWt * qty + lb * qty; else mkTotal = mk + lb * qty;
+        var rawAmt = fine * perGram * qty + mkTotal;
+        var finalAmt = String(ordSet.amount_round || '1') === '10' ? (Math.round(rawAmt / 10) * 10) : Math.round(rawAmt);
+        $('#ju_item_amt').text(inr(finalAmt));
     }
     $(document).on('input change', '#item_gross_wt,#item_less_wt,#item_wastage_per,#item_wastage_percent,#item_metal_touch,#item_qty,#item_making,#item_making_type,#item_labor,#metal_rate_global,#item_purity_karat,#item_metal_type', function () { setTimeout(itemAmt, 0); });
 
