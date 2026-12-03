@@ -14,11 +14,17 @@
         'logo_image' => '', 'signature_image' => '', 'watermark_image' => '', 'watermark_opacity' => 6, 'shop_tagline' => '',
     ], (array) $S);
 
+    // NEW ADDITION (myapp10): shop details fallback to config/shop.php when no auth user branch is present
     $jrcBranch = optional(optional(auth()->user())->shopbranch);
     $jrcShop = [
-        'name' => $jrcBranch->branch_name ?? $jrcBranch->name ?? 'Our Shop',
-        'addr' => $jrcBranch->address ?? '', 'phone' => $jrcBranch->mobile_no ?? '', 'gst' => $jrcBranch->gst_num ?? '',
+        'name' => $jrcBranch->branch_name ?? $jrcBranch->name ?? config('shop.name', 'Our Shop'),
+        'addr' => $jrcBranch->address ?? config('shop.address', ''),
+        'phone' => $jrcBranch->mobile_no ?? config('shop.mobile', ''),
+        'gst' => $jrcBranch->gst_num ?? config('shop.gst_num', ''),
     ];
+    if (empty($S['logo_image']) && config('shop.logo_path')) {
+        $S['logo_image'] = asset(ltrim((string) config('shop.logo_path'), '/'));
+    }
     $jrcInr = function ($n) {   // Indian format: 1,23,456
         $n = (int) round((float) $n); $neg = $n < 0; $s = (string) abs($n);
         if (strlen($s) > 3) { $last = substr($s, -3); $rest = substr($s, 0, -3); $rest = preg_replace('/\B(?=(\d{2})+(?!\d))/', ',', $rest); $s = $rest . ',' . $last; }
@@ -37,19 +43,33 @@
     $jrcG = fn ($v) => (float) $v > 0 ? number_format((float) $v, 3) : '—';
 
     /* items -> one row each (values already x qty, like the old receipt) */
+    // NEW ADDITION (myapp10): align making calculation with OrderCalculator (making_weight_basis & making_type) and preserve making_type label
+    $jrcMakingBasis = ($S['making_weight_basis'] ?? 'gross') === 'net' ? 'net' : 'gross';
     $jrcRows = [];
     foreach ($order->items as $it) {
         $q = $it->qty ?: 1;
         $pur = $it->purity ?: ($it->touch ? $it->touch . '%' : '');
         if ($pur && is_numeric($pur)) $pur .= '%';
         $gross = (float) $it->gross_wt * $q; $net = (float) $it->net_wt * $q;
-        $mk = (float) ($it->making_charge ?? 0); $mk = ($it->making_type ?? 'per_gram') === 'per_gram' ? $mk * (float) $it->net_wt * $q : $mk * $q;
+        $mkType = (string) ($it->making_type ?? 'per_gram');
+        $mkRate = (float) ($it->making_charge ?? 0);
+        $basisWt = $jrcMakingBasis === 'net' ? (float) $it->net_wt : (float) $it->gross_wt;
+        $mk = match ($mkType) {
+            'per_piece' => round($mkRate * $q, 2),
+            'fixed' => round($mkRate, 2),
+            default => round($mkRate * $basisWt * $q, 2),
+        };
+        $mkLabel = match ($mkType) {
+            'per_piece' => '/pc',
+            'fixed' => 'Fixed',
+            default => '/gm',
+        };
         // HOOK FOR SENIOR: item line amount. Change the field name if the item stores it differently.
         $amt = $it->total_amount ?? $it->amount ?? $it->item_total ?? null;
         $jrcRows[] = [
             'item' => $it->product_name, 'purity' => $pur, 'qty' => $q, 'size' => $it->size ?: '',
             'gross' => $gross, 'less' => max(0, $gross - $net), 'net' => $net, 'wastage' => (float) ($it->wastage_per ?? 0) * $q,
-            'fine' => (float) $it->fine_wt * $q, 'making' => $mk, 'labour' => (float) ($it->labor_charge ?? 0) * $q,
+            'fine' => (float) $it->fine_wt * $q, 'making' => $mk, 'making_label' => $mkLabel, 'labour' => (float) ($it->labor_charge ?? 0) * $q,
             'remark' => $it->item_remarks ?? '', 'amount' => $amt !== null ? (float) $amt : null,
         ];
     }
@@ -60,7 +80,8 @@
     $jrcCell = function ($k, $r) use ($jrcG, $jrcInr) {
         switch ($k) {
             case 'gross': case 'less': case 'net': case 'wastage': case 'fine': return $jrcG($r[$k]);
-            case 'making': case 'labour': return $r[$k] > 0 ? $jrcInr($r[$k]) : '—';
+            case 'making': return $r['making'] > 0 ? ($jrcInr($r['making']) . ' <small style="color:#64748B">(' . e($r['making_label']) . ')</small>') : '—';
+            case 'labour': return $r[$k] > 0 ? $jrcInr($r[$k]) : '—';
             case 'amount': return $r['amount'] ? $jrcInr($r['amount']) : '—';
             case 'qty': return $r['qty'];
             default: return $r[$k] !== '' && $r[$k] !== null ? e($r[$k]) : '—';
@@ -74,7 +95,17 @@
     $jrcPaid = $jrcGrand - $jrcBal;
     $jrcPays = [];
     if ((float) $order->cash_adv > 0) $jrcPays[] = ['Cash', $jrcInr($order->cash_adv)];
-    if ((float) $order->online_adv > 0) $jrcPays[] = ['Online · ' . (optional($order->bank)->name ?? 'Bank'), $jrcInr($order->online_adv)];
+    // NEW ADDITION (myapp10): show individual online payment bank lines when recorded
+    $jrcOnlineRows = $order->relationLoaded('payments') ? $order->payments->where('mode', 'ONLINE') : collect();
+    if ($jrcOnlineRows->isNotEmpty()) {
+        foreach ($jrcOnlineRows as $jrcPay) {
+            if ((float) $jrcPay->amount > 0) {
+                $jrcPays[] = ['Online · ' . ($jrcPay->bank->name ?? $jrcPay->bank_name ?? optional($order->bank)->name ?? 'Bank'), $jrcInr($jrcPay->amount)];
+            }
+        }
+    } elseif ((float) $order->online_adv > 0) {
+        $jrcPays[] = ['Online · ' . (optional($order->bank)->name ?? 'Bank'), $jrcInr($order->online_adv)];
+    }
     $jrcGw = method_exists($order, 'getGoldAdvWeight') ? (float) $order->getGoldAdvWeight() : 0;
     $jrcSw = method_exists($order, 'getSilverAdvWeight') ? (float) $order->getSilverAdvWeight() : 0;
     $jrcBoth = ($S['metal_adv_on_receipt'] ?? 'amount') === 'weight_amount';

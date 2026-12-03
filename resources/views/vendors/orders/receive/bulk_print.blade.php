@@ -258,21 +258,23 @@
   <div class="print-container">
     <header>
       <div class="brand-logo">
+        {{-- NEW ADDITION (myapp10): null-safe shopbranch with config/shop.php fallback --}}
         @php 
-          $img_path = auth()->user()->shopbranch->logo_path ?: auth()->user()->shopbranch->image;
+          $bulkBranch = optional(optional(auth()->user())->shopbranch);
+          $img_path = ($bulkBranch->logo_path ?: $bulkBranch->image) ?: config('shop.logo_path', '');
         @endphp
         @if($img_path)
           <img src="{{ asset($img_path) }}" alt="Shop Logo">
         @endif
         <div class="shop-details">
-          <h1>{{ auth()->user()->shopbranch->branch_name }}</h1>
-          <p>{{ auth()->user()->shopbranch->address ?? 'N/A' }}</p>
-          <p><i class="fa fa-phone-alt" style="font-size: 8px;"></i> {{ auth()->user()->shopbranch->mobile_no ?? 'N/A' }} | GSTIN: {{ auth()->user()->shopbranch->gst_num ?? 'N/A' }}</p>
+          <h1>{{ $bulkBranch->branch_name ?? $bulkBranch->name ?? config('shop.name', 'Our Shop') }}</h1>
+          <p>{{ $bulkBranch->address ?? config('shop.address', 'N/A') }}</p>
+          <p><i class="fa fa-phone-alt" style="font-size: 8px;"></i> {{ $bulkBranch->mobile_no ?? config('shop.mobile', 'N/A') }} | GSTIN: {{ ($bulkBranch->gst_num ?: config('shop.gst_num')) ?: 'N/A' }}</p>
         </div>
       </div>
       <div class="report-title">
         <h2>BATCH ORDERS PRINT SUMMARY</h2>
-        @if(str_contains(str_replace(' ', '', strtolower(auth()->user()->shopbranch->branch_name ?? '')), 'mgjewel'))
+        @if(str_contains(str_replace(' ', '', strtolower($bulkBranch->branch_name ?? config('shop.name', ''))), 'mgjewel'))
         <p>Jai Shree Mahakal</p>
         @endif
         <p>Date: {{ date('d-M-Y h:i A') }}</p>

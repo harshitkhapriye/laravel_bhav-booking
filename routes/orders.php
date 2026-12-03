@@ -79,25 +79,25 @@ Route::prefix('vendors/orders')->as('vendor.orders.')->group(function () use ($m
         ->name('settings.field');
 
     // Later phases (501 JSON for AJAX / Coming soon for web)
-    Route::match(['delete', 'post'], '/{order}/delete', [OrderController::class, 'comingLater'])
+    Route::match(['delete', 'post'], '/{order}/delete', [OrderController::class, 'destroy'])
         ->whereNumber('order')
         ->middleware('throttle:30,1')
         ->name('destroy')
         ->missing($missingOrderCallback);
-    Route::post('/bulk-delete', [OrderController::class, 'comingLater'])
+    Route::post('/bulk-delete', [OrderController::class, 'bulkDelete'])
         ->middleware('throttle:30,1')
         ->name('bulk_delete');
-    Route::get('/{order}/detail', [OrderController::class, 'comingLater'])
+    Route::get('/{order}/detail', [OrderController::class, 'detail'])
         ->whereNumber('order')
         ->middleware('throttle:120,1')
         ->name('detail')
-        ->missing($missingOrderCallback);
-    Route::get('/{order}/print', [OrderController::class, 'comingLater'])
+        ->missing(fn () => response()->json(['message' => 'Order not found'], 404));
+    Route::get('/{order}/print', [OrderController::class, 'print'])
         ->whereNumber('order')
         ->middleware('throttle:120,1')
         ->name('print')
         ->missing($missingOrderCallback);
-    Route::post('/bulk-print', [OrderController::class, 'comingLater'])
+    Route::post('/bulk-print', [OrderController::class, 'bulkPrint'])
         ->middleware('throttle:30,1')
         ->name('bulk_print');
     Route::get('/assign/{issue}/print', [OrderController::class, 'comingLater'])

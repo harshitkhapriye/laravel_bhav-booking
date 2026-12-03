@@ -477,13 +477,15 @@ class OrderPhase3Test extends TestCase
             'mobile' => '9826055566',
         ]);
 
-        // List routes: normal HTML 200, AJAX returns empty html/paging until Phase 4
+        // List routes: normal HTML 200, AJAX returns rendered tbody html and paging
         $this->get(route('vendor.orders.list'))->assertStatus(200);
         $this->get(route('vendor.orders.karigar_list'))->assertStatus(200);
         $this->get(route('vendor.orders.billing'))->assertStatus(200);
-        $this->getJson(route('vendor.orders.list'), ['X-Requested-With' => 'XMLHttpRequest'])
+        $listJson = $this->getJson(route('vendor.orders.list'), ['X-Requested-With' => 'XMLHttpRequest'])
             ->assertStatus(200)
-            ->assertExactJson(['status' => 'success', 'html' => '', 'paging' => '']);
+            ->assertJsonStructure(['status', 'html', 'paging'])
+            ->assertJsonPath('status', 'success');
+        $this->assertStringContainsString('data_area', (string) $listJson->json('html'));
 
         // Search party & get_udhar
         $this->getJson(route('vendor.orders.search_party', ['keyword' => 'Aarti']))
@@ -514,7 +516,7 @@ class OrderPhase3Test extends TestCase
         $this->getJson(route('vendor.orders.edit', 999999))
             ->assertStatus(404)
             ->assertJson(['message' => 'Order not found']);
-        $this->postJson(route('vendor.orders.bulk_delete'))
+        $this->getJson(route('vendor.orders.karigars.search'))
             ->assertStatus(501)
             ->assertJson(['status' => 'error', 'message' => 'Coming in a later phase']);
 

@@ -10,10 +10,14 @@ use App\Models\Customer;
 use App\Models\DailyRate;
 use App\Models\JewelleryType;
 use App\Models\Order;
+use App\Models\OrderSetting;
 use App\Services\OrderService;
+use DomainException;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\View\View;
 
 class OrderController extends Controller
@@ -23,15 +27,23 @@ class OrderController extends Controller
     }
 
     /**
-     * Order receive list page (board view; AJAX empty payload until Phase 4).
+     * Order receive list page (board view + AJAX paginated listbody).
      */
     public function list(Request $request): View|JsonResponse
     {
         if ($request->ajax() || $request->wantsJson()) {
+            OrderSetting::forShop();
+
+            $filters = $request->only(['keyword', 'reportrange', 'date_field', 'status', 'stage', 'metal', 'urgent']);
+            $orders = $this->orderService
+                ->buildOrderListQuery($filters)
+                ->paginate($this->resolvePerPage($request))
+                ->withQueryString();
+
             return response()->json([
                 'status' => 'success',
-                'html' => '',
-                'paging' => '',
+                'html' => view('vendors.orders.receive.listbody', ['orders' => $orders])->render(),
+                'paging' => $orders->links('pagination::bootstrap-4')->render(),
             ]);
         }
 
@@ -41,15 +53,23 @@ class OrderController extends Controller
     }
 
     /**
-     * Karigar assign list page (board view; AJAX empty payload until Phase 4).
+     * Karigar assign list page (board view + AJAX paginated process/table_disp).
      */
     public function karigarList(Request $request): View|JsonResponse
     {
         if ($request->ajax() || $request->wantsJson()) {
+            OrderSetting::forShop();
+
+            $filters = $request->only(['keyword', 'reportrange', 'date_field', 'metal', 'urgent']);
+            $orders = $this->orderService
+                ->buildKarigarListQuery($filters)
+                ->paginate($this->resolvePerPage($request))
+                ->withQueryString();
+
             return response()->json([
                 'status' => 'success',
-                'html' => '',
-                'paging' => '',
+                'html' => view('vendors.orders.process.table_disp', ['orders' => $orders])->render(),
+                'paging' => $orders->links('pagination::bootstrap-4')->render(),
             ]);
         }
 
@@ -59,15 +79,23 @@ class OrderController extends Controller
     }
 
     /**
-     * Ready to deliver / billing list page (board view; AJAX empty payload until Phase 4).
+     * Ready to deliver / billing list page (board view + AJAX paginated billing/table_disp).
      */
     public function billingList(Request $request): View|JsonResponse
     {
         if ($request->ajax() || $request->wantsJson()) {
+            OrderSetting::forShop();
+
+            $filters = $request->only(['keyword', 'reportrange', 'date_field', 'metal', 'urgent']);
+            $orders = $this->orderService
+                ->buildBillingListQuery($filters)
+                ->paginate($this->resolvePerPage($request))
+                ->withQueryString();
+
             return response()->json([
                 'status' => 'success',
-                'html' => '',
-                'paging' => '',
+                'html' => view('vendors.orders.billing.table_disp', ['orders' => $orders])->render(),
+                'paging' => $orders->links('pagination::bootstrap-4')->render(),
             ]);
         }
 
@@ -253,6 +281,162 @@ class OrderController extends Controller
     }
 
     /**
+     * Render order detail modal body with items, payments, metal advance, stage, and logs.
+     */
+    public function detail(Order $order): View
+    {
+        $order->loadMissing([
+            'customer',
+            'party',
+            'bank',
+            'karigar',
+            'items',
+            'payments.bank',
+            'karigarIssues.karigar',
+            'latestIssue.karigar',
+            'logs',
+        ]);
+        OrderSetting::forShop();
+
+        return view('vendors.orders.receive.modals.detail_content', [
+            'order' => $order,
+        ]);
+    }
+
+    /**
+     * Soft-delete a single pending order after verifying the M-PIN.
+     */
+    public function destroy(Request $request, Order $order): JsonResponse|RedirectResponse
+    {
+        if ($errorResponse = $this->guardDeleteMpin($request)) {
+            return $errorResponse;
+        }
+
+        try {
+            $this->orderService->deleteOrders([$order->id], auth()->id(), [
+                'ip' => $request->ip(),
+                'ua' => $request->userAgent(),
+            ]);
+        } catch (DomainException $e) {
+            return $this->deleteErrorResponse($request, $e->getMessage(), $this->domainErrorStatus($e));
+        }
+
+        return $this->deleteSuccessResponse($request, 'Order deleted successfully.');
+    }
+
+    /**
+     * Bulk soft-delete up to 50 pending orders (all-or-nothing) after verifying the M-PIN.
+     */
+    public function bulkDelete(Request $request): JsonResponse|RedirectResponse
+    {
+        $ids = $this->parseOrderIds($request);
+        if ($ids === []) {
+            return $this->deleteErrorResponse($request, 'Please select at least one order.', 422);
+        }
+        if (count($ids) > 50) {
+            return $this->deleteErrorResponse($request, 'Maximum 50 orders can be deleted at once.', 422);
+        }
+
+        if ($errorResponse = $this->guardDeleteMpin($request)) {
+            return $errorResponse;
+        }
+
+        try {
+            $count = $this->orderService->deleteOrders($ids, auth()->id(), [
+                'ip' => $request->ip(),
+                'ua' => $request->userAgent(),
+            ]);
+        } catch (DomainException $e) {
+            return $this->deleteErrorResponse($request, $e->getMessage(), $this->domainErrorStatus($e));
+        }
+
+        return $this->deleteSuccessResponse($request, "{$count} order(s) deleted successfully.");
+    }
+
+    /**
+     * Render single order receipt and write a PRINTED audit log.
+     */
+    public function print(Request $request, Order $order): View
+    {
+        $order->loadMissing([
+            'customer',
+            'party',
+            'bank',
+            'karigar',
+            'items',
+            'payments.bank',
+            'karigarIssues.karigar',
+            'latestIssue.karigar',
+        ]);
+
+        $this->orderService->logPrint([$order], auth()->id(), [
+            'ip' => $request->ip(),
+            'ua' => $request->userAgent(),
+        ]);
+
+        $party = $order->party ?? $order->customer;
+        $partyType = $order->custo_type === 's' ? 'Supplier' : 'Customer';
+        $partyName = $party
+            ? ($order->custo_type === 's' ? ($party->supplier_name ?? $party->name) : ($party->custo_full_name ?? $party->name))
+            : ($order->custo_name ?? 'Walk-in Customer');
+        $partyPhone = $party
+            ? ($party->custo_fone ?? $party->mobile ?? 'N/A')
+            : ($order->custo_phone ?? 'N/A');
+        $partyAddress = $party?->address ?? 'N/A';
+
+        return view('vendors.orders.receive.print', compact(
+            'order',
+            'partyName',
+            'partyPhone',
+            'partyAddress',
+            'partyType'
+        ));
+    }
+
+    /**
+     * Render bulk print sheet (max 50 orders) and write PRINTED audit logs.
+     */
+    public function bulkPrint(Request $request): View|JsonResponse|RedirectResponse
+    {
+        $ids = $this->parseOrderIds($request);
+        if ($ids === []) {
+            if ($this->wantsJsonResponse($request)) {
+                return response()->json(['status' => 'error', 'message' => 'Please select at least one order to print.'], 422);
+            }
+
+            return redirect()->back()->with('error', 'Please select at least one order to print.');
+        }
+
+        if (count($ids) > 50) {
+            if ($this->wantsJsonResponse($request)) {
+                return response()->json(['status' => 'error', 'message' => 'Maximum 50 orders can be printed at once.'], 422);
+            }
+
+            return redirect()->back()->with('error', 'Maximum 50 orders can be printed at once.');
+        }
+
+        $orders = Order::query()
+            ->with(['customer', 'party', 'bank', 'karigar', 'items', 'payments.bank'])
+            ->whereIn('id', $ids)
+            ->orderByDesc('order_date')
+            ->orderByDesc('id')
+            ->get();
+
+        if ($orders->isEmpty()) {
+            abort(404, 'Orders not found');
+        }
+
+        $this->orderService->logPrint($orders, auth()->id(), [
+            'ip' => $request->ip(),
+            'ua' => $request->userAgent(),
+        ], true);
+
+        return view('vendors.orders.receive.bulk_print', [
+            'orders' => $orders,
+        ]);
+    }
+
+    /**
      * Placeholder response for order module routes scheduled for later phases.
      */
     public function comingLater(Request $request): JsonResponse|Response
@@ -265,6 +449,96 @@ class OrderController extends Controller
         }
 
         return response()->view('vendors.orders.coming_soon', [], 501);
+    }
+
+    protected function resolvePerPage(Request $request): int
+    {
+        $entries = (int) $request->query('entries', 10);
+
+        if ($entries <= 0) {
+            return 10;
+        }
+
+        return min(1000, $entries);
+    }
+
+    /**
+     * @return array<int, int>
+     */
+    protected function parseOrderIds(Request $request): array
+    {
+        $rawIds = $request->input('ids');
+        $rawCsv = $request->input('ids_csv');
+
+        $candidates = [];
+        if (is_array($rawIds)) {
+            $candidates = $rawIds;
+        } elseif (is_string($rawIds) && trim($rawIds) !== '') {
+            $candidates = explode(',', $rawIds);
+        } elseif (is_string($rawCsv) && trim($rawCsv) !== '') {
+            $candidates = explode(',', $rawCsv);
+        }
+
+        return array_values(array_unique(array_filter(
+            array_map(static fn ($val) => (int) trim((string) $val), $candidates),
+            static fn (int $id) => $id > 0
+        )));
+    }
+
+    protected function guardDeleteMpin(Request $request): JsonResponse|RedirectResponse|null
+    {
+        $rateKey = 'order-delete-mpin:' . (auth()->id() ?? 'guest') . '|' . (string) $request->ip();
+
+        if (RateLimiter::tooManyAttempts($rateKey, 5)) {
+            return $this->deleteErrorResponse($request, 'Too many attempts, try again later', 429);
+        }
+
+        $pin = trim((string) $request->input('mpin', ''));
+        if ($pin === '' || ! OrderSetting::checkDeleteMpin($pin)) {
+            RateLimiter::hit($rateKey, 600);
+
+            return $this->deleteErrorResponse($request, 'Incorrect M-PIN', 422);
+        }
+
+        RateLimiter::clear($rateKey);
+
+        return null;
+    }
+
+    protected function wantsJsonResponse(Request $request): bool
+    {
+        return $request->expectsJson() || $request->ajax() || $request->wantsJson();
+    }
+
+    protected function domainErrorStatus(DomainException $e): int
+    {
+        $code = (int) $e->getCode();
+
+        return in_array($code, [404, 422], true) ? $code : 422;
+    }
+
+    protected function deleteSuccessResponse(Request $request, string $message): JsonResponse|RedirectResponse
+    {
+        if ($this->wantsJsonResponse($request)) {
+            return response()->json([
+                'status' => 'success',
+                'message' => $message,
+            ]);
+        }
+
+        return redirect()->route('vendor.orders.list')->with('success', $message);
+    }
+
+    protected function deleteErrorResponse(Request $request, string $message, int $status): JsonResponse|RedirectResponse
+    {
+        if ($this->wantsJsonResponse($request)) {
+            return response()->json([
+                'status' => 'error',
+                'message' => $message,
+            ], $status);
+        }
+
+        return redirect()->back()->with('error', $message)->withErrors(['mpin' => $message]);
     }
 
     protected function activeBanks()

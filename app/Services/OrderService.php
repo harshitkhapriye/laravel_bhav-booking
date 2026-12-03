@@ -6,8 +6,12 @@ use App\Models\Bank;
 use App\Models\Customer;
 use App\Models\Order;
 use App\Models\OrderItem;
+use App\Models\OrderKarigarAssignment;
 use App\Models\OrderLog;
 use App\Models\OrderPayment;
+use Carbon\Carbon;
+use DomainException;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
@@ -396,6 +400,341 @@ class OrderService
                 'sort_order' => ++$sortOrder,
                 'paid_at' => $now,
             ]);
+        }
+    }
+
+    /**
+     * Build eager-loaded query for All Orders list with search & filters.
+     *
+     * @param  array<string, mixed>  $filters
+     */
+    public function buildOrderListQuery(array $filters): Builder
+    {
+        $query = Order::query()->with($this->orderListRelations());
+        $this->applyOrderFilters($query, $filters, applyStatusFilter: true);
+
+        return $query->orderByDesc('order_date')->orderByDesc('id');
+    }
+
+    /**
+     * Build eager-loaded query for Karigar list (latest issued assignment per order + karigar with in-process items).
+     *
+     * @param  array<string, mixed>  $filters
+     */
+    public function buildKarigarListQuery(array $filters): Builder
+    {
+        $latestAssignmentIds = OrderKarigarAssignment::query()
+            ->selectRaw('MAX(id)')
+            ->where('status', 'issued')
+            ->groupBy('order_id', 'karigar_id');
+
+        return OrderKarigarAssignment::query()
+            ->whereIn('id', $latestAssignmentIds)
+            ->whereHas('order', function (Builder $orderQuery) use ($filters): void {
+                $orderQuery->whereHas('items', fn (Builder $iq) => $iq->where('status', 'in_process'));
+                $this->applyOrderFilters($orderQuery, $filters, applyStatusFilter: false);
+            })
+            ->with([
+                'karigar',
+                'order.customer',
+                'order.party',
+                'order.bank',
+                'order.karigar',
+                'order.items',
+                'order.payments.bank',
+                'order.karigarIssues.karigar',
+            ])
+            ->orderByDesc(
+                Order::select('order_date')
+                    ->whereColumn('orders.id', 'order_karigar_assignments.order_id')
+                    ->limit(1)
+            )
+            ->orderByDesc('order_id')
+            ->orderByDesc('id');
+    }
+
+    /**
+     * Build eager-loaded query for Ready-to-Deliver / Billing list (status = 2).
+     *
+     * @param  array<string, mixed>  $filters
+     */
+    public function buildBillingListQuery(array $filters): Builder
+    {
+        $query = Order::query()
+            ->with($this->orderListRelations())
+            ->where('status', Order::STATUS_READY);
+
+        $this->applyOrderFilters($query, $filters, applyStatusFilter: false);
+
+        return $query->orderByDesc('order_date')->orderByDesc('id');
+    }
+
+    /**
+     * Soft-delete one or many pending orders inside a DB transaction (all-or-nothing) and log DELETED.
+     * Never writes M-PIN or sensitive input to logs.
+     *
+     * @param  array<int, int>  $orderIds
+     * @param  array{ip?: ?string, ua?: ?string}  $meta
+     *
+     * @throws DomainException
+     */
+    public function deleteOrders(array $orderIds, ?int $userId = null, array $meta = []): int
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $orderIds), fn (int $id) => $id > 0)));
+        if ($ids === []) {
+            throw new DomainException('Please select at least one order.', 422);
+        }
+
+        return DB::transaction(function () use ($ids, $userId, $meta): int {
+            $orders = Order::with(['items', 'bills'])
+                ->whereIn('id', $ids)
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
+
+            if ($orders->count() !== count($ids)) {
+                throw new DomainException(
+                    count($ids) === 1 ? 'Order not found' : 'One or more selected orders were not found.',
+                    404
+                );
+            }
+
+            $blocked = [];
+            foreach ($ids as $id) {
+                /** @var Order $order */
+                $order = $orders->get($id);
+                if (! $this->isOrderDeletable($order)) {
+                    $blocked[] = $order->order_unique;
+                }
+            }
+
+            if ($blocked !== []) {
+                $message = count($ids) === 1
+                    ? 'This order is with the karigar and cannot be deleted'
+                    : 'Cannot delete: ' . implode(', ', $blocked) . ' is with the karigar and cannot be deleted.';
+
+                throw new DomainException($message, 422);
+            }
+
+            foreach ($ids as $id) {
+                /** @var Order $order */
+                $order = $orders->get($id);
+                $fromStage = $order->stage;
+
+                OrderLog::create([
+                    'order_id' => $order->id,
+                    'action' => 'DELETED',
+                    'from_stage' => $fromStage,
+                    'to_stage' => 'deleted',
+                    'old_values' => [
+                        'status' => (int) $order->status,
+                        'order_unique' => $order->order_unique,
+                    ],
+                    'new_values' => ['deleted' => true],
+                    'remark' => 'Order deleted',
+                    'user_id' => $userId,
+                    'ip_address' => $meta['ip'] ?? null,
+                    'user_agent' => $meta['ua'] ?? null,
+                    'created_at' => now(),
+                ]);
+
+                $order->delete();
+            }
+
+            return count($ids);
+        });
+    }
+
+    /**
+     * Record a PRINTED audit log entry for one or more orders.
+     *
+     * @param  iterable<int, Order>  $orders
+     * @param  array{ip?: ?string, ua?: ?string}  $meta
+     */
+    public function logPrint(iterable $orders, ?int $userId = null, array $meta = [], bool $isBulk = false): void
+    {
+        $now = now();
+        $remark = $isBulk ? 'Order receipt bulk printed' : 'Order receipt printed';
+
+        foreach ($orders as $order) {
+            OrderLog::create([
+                'order_id' => $order->id,
+                'action' => 'PRINTED',
+                'from_stage' => $order->stage,
+                'to_stage' => $order->stage,
+                'remark' => $remark,
+                'user_id' => $userId,
+                'ip_address' => $meta['ip'] ?? null,
+                'user_agent' => $meta['ua'] ?? null,
+                'created_at' => $now,
+            ]);
+        }
+    }
+
+    /**
+     * Only pending orders (status = 0) with no progressed items and no bills may be deleted.
+     */
+    protected function isOrderDeletable(Order $order): bool
+    {
+        if ((int) $order->status !== Order::STATUS_PENDING) {
+            return false;
+        }
+
+        $hasProgressedItem = $order->items->contains(
+            fn (OrderItem $item) => in_array((string) $item->status, ['in_process', 'received', 'delivered'], true)
+        );
+        if ($hasProgressedItem) {
+            return false;
+        }
+
+        return $order->bills->isEmpty();
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    protected function orderListRelations(): array
+    {
+        return [
+            'customer',
+            'party',
+            'bank',
+            'karigar',
+            'items',
+            'payments.bank',
+            'karigarIssues.karigar',
+            'latestIssue.karigar',
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $filters
+     */
+    protected function applyOrderFilters(Builder $query, array $filters, bool $applyStatusFilter): void
+    {
+        $kw = trim((string) ($filters['keyword'] ?? ''));
+        if ($kw !== '') {
+            $like = '%' . addcslashes($kw, '%_\\') . '%';
+            $query->where(function (Builder $q) use ($like): void {
+                $q->where('order_unique', 'like', $like)
+                    ->orWhere('custo_name', 'like', $like)
+                    ->orWhere('custo_phone', 'like', $like)
+                    ->orWhere('remarks', 'like', $like)
+                    ->orWhereHas('customer', function (Builder $cq) use ($like): void {
+                        $cq->where('name', 'like', $like)
+                            ->orWhere('mobile', 'like', $like)
+                            ->orWhere('customer_no', 'like', $like);
+                    })
+                    ->orWhereHas('items', function (Builder $iq) use ($like): void {
+                        $iq->where('product_name', 'like', $like)
+                            ->orWhere('jewellery_type', 'like', $like)
+                            ->orWhere('metal_type', 'like', $like);
+                    })
+                    ->orWhereHas('karigar', function (Builder $kq) use ($like): void {
+                        $kq->where('name', 'like', $like)
+                            ->orWhere('phone', 'like', $like);
+                    })
+                    ->orWhereHas('karigarIssues.karigar', function (Builder $kq) use ($like): void {
+                        $kq->where('name', 'like', $like)
+                            ->orWhere('phone', 'like', $like);
+                    });
+            });
+        }
+
+        $range = $this->parseDateRange($filters['reportrange'] ?? null);
+        if ($range !== null) {
+            [$start, $end] = $range;
+            $dateField = trim((string) ($filters['date_field'] ?? ''));
+
+            if ($dateField === 'delivery_date') {
+                $query->whereBetween('delivery_date', [$start, $end]);
+            } elseif ($dateField === 'order_date') {
+                $query->whereBetween('order_date', [$start, $end]);
+            } else {
+                $query->where(function (Builder $dq) use ($start, $end): void {
+                    $dq->whereBetween('order_date', [$start, $end])
+                        ->orWhereBetween('delivery_date', [$start, $end]);
+                });
+            }
+        }
+
+        if ($applyStatusFilter) {
+            $rawStatus = $filters['status'] ?? $filters['stage'] ?? null;
+            if ($rawStatus !== null && $rawStatus !== '' && strtolower(trim((string) $rawStatus)) !== 'all') {
+                $mappedStatus = $this->mapStatusFilter((string) $rawStatus);
+                if ($mappedStatus !== null) {
+                    $query->where('status', $mappedStatus);
+                }
+            }
+        }
+
+        $metal = strtoupper(trim((string) ($filters['metal'] ?? '')));
+        if ($metal !== '' && $metal !== 'ALL' && in_array($metal, ['GOLD', 'SILVER'], true)) {
+            $query->whereHas('items', fn (Builder $iq) => $iq->where('metal_type', $metal));
+        }
+
+        if (filter_var($filters['urgent'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+            $query->where('is_urgent', true);
+        }
+    }
+
+    protected function mapStatusFilter(string $value): ?int
+    {
+        return match (strtolower(trim($value))) {
+            '0', 'pending', 'order' => Order::STATUS_PENDING,
+            '1', 'in_process', 'karigar' => Order::STATUS_IN_PROCESS,
+            '2', 'ready', 'completed', 'billing' => Order::STATUS_READY,
+            '3', 'delivered' => Order::STATUS_DELIVERED,
+            default => null,
+        };
+    }
+
+    /**
+     * @return array{0: string, 1: string}|null
+     */
+    protected function parseDateRange(mixed $range): ?array
+    {
+        $range = trim((string) $range);
+        if ($range === '' || ! str_contains($range, ' - ')) {
+            return null;
+        }
+
+        [$rawStart, $rawEnd] = array_pad(explode(' - ', $range, 2), 2, '');
+        $start = $this->parseDateValue($rawStart);
+        $end = $this->parseDateValue($rawEnd);
+        if (! $start || ! $end) {
+            return null;
+        }
+
+        if ($start->gt($end)) {
+            [$start, $end] = [$end, $start];
+        }
+
+        return [$start->format('Y-m-d'), $end->format('Y-m-d')];
+    }
+
+    protected function parseDateValue(string $value): ?Carbon
+    {
+        $value = trim($value);
+        if ($value === '') {
+            return null;
+        }
+
+        foreach (['Y/m/d', 'Y-m-d', 'd-m-Y', 'd/m/Y'] as $format) {
+            try {
+                $dt = Carbon::createFromFormat($format, $value);
+                if ($dt && $dt->format($format) === $value) {
+                    return $dt->startOfDay();
+                }
+            } catch (\Throwable) {
+                // Try next format.
+            }
+        }
+
+        try {
+            return Carbon::parse($value)->startOfDay();
+        } catch (\Throwable) {
+            return null;
         }
     }
 }

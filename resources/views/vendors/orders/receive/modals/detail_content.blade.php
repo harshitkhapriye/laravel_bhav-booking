@@ -113,6 +113,72 @@
             @endif
         </div>
 
+        {{-- NEW ADDITION (myapp10): Payments, metal advances, totals, stage & activity logs for detail modal --}}
+        <div class="jp-vsec">
+            <h5><span class="jp-ic"><svg viewBox="0 0 24 24"><use href="#ji-wallet"></use></svg></span>Payments &amp; Metal Advance</h5>
+            <div class="jp-vgrid">
+                <div class="jp-vf"><span>Stage</span><b>{{ ucfirst($order->stage) }}</b></div>
+                @if((float) $order->total_making > 0)
+                    <div class="jp-vf"><span>Total making</span><b>₹{{ number_format($order->total_making, 2) }}</b></div>
+                @endif
+                @if((float) $order->misc_charges > 0)
+                    <div class="jp-vf"><span>Misc. charges</span><b>₹{{ number_format($order->misc_charges, 2) }}</b></div>
+                @endif
+                <div class="jp-vf jp-k"><span>Total payable</span><b>₹{{ number_format($order->total_payable, 2) }}</b></div>
+                @if((float) $order->cash_adv > 0)
+                    <div class="jp-vf jp-g"><span>Cash advance</span><b>₹{{ number_format($order->cash_adv, 2) }}</b></div>
+                @endif
+                @php
+                    $detailOnlinePayments = $order->payments->where('mode', 'ONLINE');
+                @endphp
+                @if($detailOnlinePayments->isNotEmpty())
+                    @foreach($detailOnlinePayments as $dPay)
+                        <div class="jp-vf jp-g">
+                            <span>Online advance ({{ $dPay->bank->name ?? $dPay->bank_name ?? 'Bank' }})</span>
+                            <b>₹{{ number_format($dPay->amount, 2) }}</b>
+                        </div>
+                    @endforeach
+                @elseif((float) $order->online_adv > 0)
+                    <div class="jp-vf jp-g">
+                        <span>Online advance @if($order->bank)({{ $order->bank->name }})@endif</span>
+                        <b>₹{{ number_format($order->online_adv, 2) }}</b>
+                    </div>
+                @endif
+                @if($goldAdvWt > 0)
+                    <div class="jp-vf jp-o"><span>Gold advance ({{ ucfirst($goldAdvCat) }})</span><b>{{ number_format($goldAdvWt, 3) }} g @if((float) $order->gold_adv_amount > 0)(₹{{ number_format($order->gold_adv_amount, 2) }})@endif</b></div>
+                @endif
+                @if($silverAdvWt > 0)
+                    <div class="jp-vf"><span>Silver advance ({{ ucfirst($silverAdvCat) }})</span><b>{{ number_format($silverAdvWt, 3) }} g @if((float) $order->silver_adv_amount > 0)(₹{{ number_format($order->silver_adv_amount, 2) }})@endif</b></div>
+                @endif
+                @if(!$goldAdvWt && !$silverAdvWt && (float) $order->metal_adv_wt > 0)
+                    <div class="jp-vf jp-o"><span>Metal advance ({{ strtoupper((string) $order->metal_adv_type) }}, {{ ucfirst($metalAdvCat) }})</span><b>{{ number_format($order->metal_adv_wt, 3) }} g</b></div>
+                @endif
+                <div class="jp-vf {{ $dBal < 0 ? 'jp-g' : 'jp-r' }}">
+                    <span>{{ $dBal < 0 ? 'Extra advance' : 'Balance due' }}</span>
+                    <b>₹{{ number_format(abs($dBal), 2) }}</b>
+                </div>
+            </div>
+        </div>
+
+        @if($order->logs->isNotEmpty())
+            <div class="jp-vsec">
+                <h5><span class="jp-ic"><svg viewBox="0 0 24 24"><use href="#ji-clip"></use></svg></span>Activity Logs ({{ $order->logs->count() }})</h5>
+                <div class="jp-vitems">
+                    @foreach($order->logs as $log)
+                        <div class="jp-vitem">
+                            <span class="jp-in">
+                                <b>{{ $log->action }}</b>
+                                <small>{{ $log->remark ?: ($log->from_stage . ' → ' . $log->to_stage) }}</small>
+                            </span>
+                            <span class="jp-iw" style="text-align:right;font-size:11px;color:#64748b;">
+                                {{ $log->created_at ? $log->created_at->format('d M Y, h:i A') : '' }}
+                            </span>
+                        </div>
+                    @endforeach
+                </div>
+            </div>
+        @endif
+
         {{-- Design mein nahi hai: Payment summary (upar Total / Advance / Balance mein already hai) (comment out)
         <div class="jp-vsec">
             <h5><span class="jp-ic"><svg viewBox="0 0 24 24"><use href="#ji-wallet"></use></svg></span>Payment summary</h5>

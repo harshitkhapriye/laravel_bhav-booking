@@ -414,11 +414,13 @@
   <div class="receipt-container">
     <!-- Shop Header -->
     <div class="header text-center">
-      <div class="shop-title uppercase color-dark">{{ auth()->user()->shopbranch->branch_name ?? auth()->user()->shopbranch->name ?? 'Our Shop' }}</div>
+      {{-- NEW ADDITION (myapp10): null-safe shopbranch with config/shop.php fallback --}}
+      @php $printBranch = optional(optional(auth()->user())->shopbranch); @endphp
+      <div class="shop-title uppercase color-dark">{{ $printBranch->branch_name ?? $printBranch->name ?? config('shop.name', 'Our Shop') }}</div>
       <div class="shop-sub color-muted">
-        {{ auth()->user()->shopbranch->address ?? 'Branch Address' }} <br> Ph: {{ auth()->user()->shopbranch->mobile_no ?? '-----' }}
-        @if(auth()->user()->shopbranch->gst_num)
-          <br>GSTIN: {{ auth()->user()->shopbranch->gst_num }}
+        {{ $printBranch->address ?? config('shop.address', 'Branch Address') }} <br> Ph: {{ $printBranch->mobile_no ?? config('shop.mobile', '-----') }}
+        @if($printBranch->gst_num ?: config('shop.gst_num'))
+          <br>GSTIN: {{ $printBranch->gst_num ?: config('shop.gst_num') }}
         @endif
       </div>
       @if(isset($karigar) && $karigar)
@@ -590,7 +592,8 @@
         @endif
         @if($order->online_adv > 0)
           <tr>
-            <td class="label color-muted"><i class="fa fa-university color-blue" style="font-size: 8.5px;"></i> {{ ($order->bank ?? auth()->user()->banking)->name ?? 'Online Adv' }}:</td>
+            {{-- NEW ADDITION (myapp10): null-safe banking lookup --}}
+            <td class="label color-muted"><i class="fa fa-university color-blue" style="font-size: 8.5px;"></i> {{ optional($order->bank ?? optional(auth()->user())->banking)->name ?? 'Online Adv' }}:</td>
             <td class="value color-green" align="right">- &#8377;{{ number_format($order->online_adv, 2) }}</td>
           </tr>
         @endif
@@ -659,7 +662,8 @@
     <div class="footer-note color-muted text-center">
       Thank you for your valuable order!<br>
       Please preserve this receipt.<br>
-      @if(str_contains(str_replace(' ', '', strtolower(auth()->user()->shopbranch->branch_name ?? '')), 'mgjewel'))
+      {{-- NEW ADDITION (myapp10): null-safe shopbranch check --}}
+      @if(str_contains(str_replace(' ', '', strtolower(optional(optional(auth()->user())->shopbranch)->branch_name ?? config('shop.name', ''))), 'mgjewel'))
       <strong class="color-gold" style="font-size: 9.5px; letter-spacing: 0.5px; display: block; margin-top: 3px;">JAI SHREE MAHAKAL</strong>
       @endif
     </div>

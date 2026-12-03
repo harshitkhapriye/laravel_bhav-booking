@@ -33,7 +33,7 @@
     $jpHasSkip = \Illuminate\Support\Facades\Route::has('vendor.orders.change_status');
 @endphp
 <div class="jp-root ju-board-page" data-active-stage="{{ $activeStage }}"
-     data-shop-name="{{ optional(optional(auth()->user())->shopbranch)->branch_name ?? '' }}" {{-- NEW ADDITION (v12): shop name for PDF / Excel --}}
+     data-shop-name="{{ optional(optional(auth()->user())->shopbranch)->branch_name ?? config('shop.name', '') }}" {{-- NEW ADDITION (v12 / myapp10): shop name for PDF / Excel --}}
      data-url-order="{{ route('vendor.orders.list') }}"
      data-url-karigar="{{ route('vendor.orders.karigar_list') }}"
      data-url-billing="{{ route('vendor.orders.billing') }}"
