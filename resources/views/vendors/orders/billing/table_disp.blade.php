@@ -159,7 +159,8 @@
                         @if($jpDone)
                             <span class="jp-act jp-green jp-act-done">Delivered</span>
                         @else
-                            <a href="{{ route('billing', ['type' => 'sale', 'order_id' => $order->id]) }}" class="jp-act jp-green">Sell &amp; deliver</a>
+                            {{-- NEW ADDITION (myapp10): Bill & Deliver modal trigger --}}
+                            <a href="{{ route('billing', ['type' => 'sale', 'order_id' => $order->id]) }}" class="jp-act jp-green ju-bill-deliver-btn" data-bill-order-id="{{ $order->id }}">Bill &amp; deliver</a>
                         @endif
                         <button type="button" class="jp-dots" aria-label="More actions">⋮</button>
                     </div>

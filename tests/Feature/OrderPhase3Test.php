@@ -516,7 +516,7 @@ class OrderPhase3Test extends TestCase
         $this->getJson(route('vendor.orders.edit', 999999))
             ->assertStatus(404)
             ->assertJson(['message' => 'Order not found']);
-        $this->getJson(route('vendor.orders.karigars.search'))
+        $this->getJson(route('stock.new.itemname'))
             ->assertStatus(501)
             ->assertJson(['status' => 'error', 'message' => 'Coming in a later phase']);
 

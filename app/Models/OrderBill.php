@@ -13,6 +13,7 @@ class OrderBill extends Model
     protected $fillable = [
         'order_id',
         'bill_no',
+        'request_token',
         'bill_date',
         'items_total',
         'misc_charges',

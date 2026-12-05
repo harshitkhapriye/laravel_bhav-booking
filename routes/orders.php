@@ -100,26 +100,42 @@ Route::prefix('vendors/orders')->as('vendor.orders.')->group(function () use ($m
     Route::post('/bulk-print', [OrderController::class, 'bulkPrint'])
         ->middleware('throttle:30,1')
         ->name('bulk_print');
-    Route::get('/assign/{issue}/print', [OrderController::class, 'comingLater'])
-        ->whereNumber('issue')
+    Route::get('/assign/{assignment}/print', [OrderController::class, 'assignPrint'])
+        ->whereNumber('assignment')
         ->middleware('throttle:120,1')
         ->name('assign.print');
 
-    // Karigar workflow routes (later phase)
+    // Receive from karigar & Bill & Deliver (Phase 5)
+    Route::post('/{order}/receive', [OrderController::class, 'receiveFromKarigar'])
+        ->whereNumber('order')
+        ->middleware('throttle:30,1')
+        ->name('receive')
+        ->missing($missingOrderCallback);
+    Route::post('/{order}/bill', [OrderController::class, 'billAndDeliver'])
+        ->whereNumber('order')
+        ->middleware('throttle:30,1')
+        ->name('bill.store')
+        ->missing($missingOrderCallback);
+    Route::get('/bills/{bill}/print', [OrderController::class, 'printBill'])
+        ->whereNumber('bill')
+        ->middleware('throttle:120,1')
+        ->name('bill.print');
+
+    // Karigar workflow routes (Phase 5)
     Route::prefix('karigars')->as('karigars.')->group(function () {
-        Route::get('/search', [OrderController::class, 'comingLater'])
+        Route::get('/search', [OrderController::class, 'karigarsSearch'])
             ->middleware('throttle:120,1')
             ->name('search');
-        Route::post('/store', [OrderController::class, 'comingLater'])
+        Route::post('/store', [OrderController::class, 'karigarsStore'])
             ->middleware('throttle:30,1')
             ->name('store');
-        Route::get('/samples', [OrderController::class, 'comingLater'])
+        Route::get('/samples', [OrderController::class, 'karigarsSamples'])
             ->middleware('throttle:120,1')
             ->name('samples');
-        Route::post('/issue', [OrderController::class, 'comingLater'])
+        Route::post('/issue', [OrderController::class, 'karigarsIssue'])
             ->middleware('throttle:30,1')
             ->name('issue');
-        Route::get('/udhar/{karigar}', [OrderController::class, 'comingLater'])
+        Route::get('/udhar/{karigar}', [OrderController::class, 'karigarUdhar'])
             ->whereNumber('karigar')
             ->middleware('throttle:120,1')
             ->name('udhar');

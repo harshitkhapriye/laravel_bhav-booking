@@ -155,6 +155,10 @@
                     </div>
                     <div class="jp-menu">
                         <a class="btn-view-order" href="javascript:void(0);" data-id="{{ $parentOrder->id }}"><span class="jp-ic"><svg viewBox="0 0 24 24"><use href="#ji-eye"></use></svg></span>View detail</a>
+                        {{-- NEW ADDITION (myapp10): Receive items from karigar modal trigger --}}
+                        @if($pendingCount > 0)
+                            <button type="button" class="ju-receive-open" data-order-id="{{ $parentOrder->id }}" data-order-unique="{{ $parentOrder->order_unique }}"><span class="jp-ic"><svg viewBox="0 0 24 24"><use href="#ji-check"></use></svg></span>Receive items</button>
+                        @endif
                         <a href="{{ route('vendor.orders.assign.print', $issue->id) }}" target="_blank"><span class="jp-ic"><svg viewBox="0 0 24 24"><use href="#ji-print"></use></svg></span>Print receipt</a>
                         {{-- NEW ADDITION (pipeline design): items of this order not given to any karigar yet (status pending)
                              can be assigned from here. All orders column shows only fully pending orders,

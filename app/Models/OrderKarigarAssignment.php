@@ -13,6 +13,7 @@ class OrderKarigarAssignment extends Model
 
     protected $fillable = [
         'order_id',
+        'request_token',
         'karigar_id',
         'order_item_id',
         'metal_type',

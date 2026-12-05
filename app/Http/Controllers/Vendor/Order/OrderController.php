@@ -9,7 +9,11 @@ use App\Models\Banking;
 use App\Models\Customer;
 use App\Models\DailyRate;
 use App\Models\JewelleryType;
+use App\Models\Karigar;
 use App\Models\Order;
+use App\Models\OrderBill;
+use App\Models\OrderItem;
+use App\Models\OrderKarigarAssignment;
 use App\Models\OrderSetting;
 use App\Services\OrderService;
 use DomainException;
@@ -18,6 +22,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
 class OrderController extends Controller
@@ -561,5 +566,315 @@ class OrderController extends Controller
             'gold' => (float) ($rates['GOLD']['rate'] ?? 0),
             'silver' => (float) ($rates['SILVER']['rate'] ?? 0),
         ];
+    }
+
+    /**
+     * Search karigars by name or phone for the Assign Karigar modal.
+     */
+    public function karigarsSearch(Request $request): JsonResponse
+    {
+        $keyword = trim((string) ($request->query('keyword', $request->query('q', ''))));
+
+        $karigars = Karigar::query()
+            ->where('shop_id', (int) config('shop.id', 1))
+            ->when($keyword !== '', function ($q) use ($keyword): void {
+                $like = '%' . addcslashes($keyword, '%_\\') . '%';
+                $q->where(function ($sub) use ($like): void {
+                    $sub->where('name', 'like', $like)
+                        ->orWhere('phone', 'like', $like)
+                        ->orWhere('specialty', 'like', $like);
+                });
+            })
+            ->orderBy('name')
+            ->limit(25)
+            ->get();
+
+        $html = '';
+        if ($karigars->isEmpty()) {
+            $html = '<div class="text-center text-muted py-4 fw-700">No karigars found. Click "Add Karigar" to create one.</div>';
+        } else {
+            foreach ($karigars as $k) {
+                $safeId = (int) $k->id;
+                $safeName = e($k->name);
+                $jsName = e(json_encode($k->name));
+                $safePhone = e($k->phone ?? 'N/A');
+                $safeSpec = $k->specialty ? '<span class="badge badge-light border text-muted ml-2">' . e($k->specialty) . '</span>' : '';
+                $html .= '<div class="karigar-item p-3 mb-2 border rounded d-flex justify-content-between align-items-center" style="cursor:pointer;border-radius:12px!important;" onclick="assignToKarigar(' . $safeId . ', ' . $jsName . ')">'
+                    . '<div><div class="fw-800 text-dark">' . $safeName . $safeSpec . '</div>'
+                    . '<div class="small text-muted"><i class="fa fa-phone-alt mr-1"></i>' . $safePhone . '</div></div>'
+                    . '<button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-3 fw-800">Select</button>'
+                    . '</div>';
+            }
+        }
+
+        return response()->json([
+            'status' => 'success',
+            'html' => $html,
+            'karigars' => $karigars->map(fn (Karigar $k) => [
+                'id' => $k->id,
+                'name' => $k->name,
+                'phone' => $k->phone,
+                'mobile' => $k->phone,
+                'specialty' => $k->specialty,
+            ])->values(),
+        ]);
+    }
+
+    /**
+     * Store a new karigar (blocks duplicate active mobile/phone).
+     */
+    public function karigarsStore(Request $request): JsonResponse
+    {
+        $phoneInput = preg_replace('/\D+/', '', (string) $request->input('phone', $request->input('mobile', '')));
+        $request->merge(['phone' => $phoneInput]);
+
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'max:150'],
+            'phone' => ['required', 'digits:10', Rule::unique('karigars', 'phone')->whereNull('deleted_at')],
+            'email' => ['nullable', 'email', 'max:150'],
+            'specialty' => ['nullable', 'string', 'max:255'],
+            'state_id' => ['nullable', 'string', 'max:50'],
+            'dist_id' => ['nullable', 'string', 'max:100'],
+            'address' => ['nullable', 'string', 'max:500'],
+            'pin_code' => ['nullable', 'digits:6'],
+            'adhar' => ['nullable', 'digits:12'],
+            'pan' => ['nullable', 'string', 'max:20'],
+            'gst_num' => ['nullable', 'string', 'max:20'],
+        ], [
+            'phone.unique' => 'A karigar with this mobile number already exists.',
+        ]);
+
+        $karigar = Karigar::create([
+            'shop_id' => (int) config('shop.id', 1),
+            'name' => trim($validated['name']),
+            'phone' => $validated['phone'],
+            'email' => $validated['email'] ?? null,
+            'specialty' => $validated['specialty'] ?? null,
+            'state_id' => $validated['state_id'] ?? null,
+            'dist_id' => $validated['dist_id'] ?? null,
+            'address' => $validated['address'] ?? null,
+            'pin_code' => $validated['pin_code'] ?? null,
+            'adhar' => $validated['adhar'] ?? null,
+            'pan' => $validated['pan'] ?? null,
+            'gst_num' => $validated['gst_num'] ?? null,
+        ]);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Karigar added successfully.',
+            'karigar' => [
+                'id' => $karigar->id,
+                'name' => $karigar->name,
+                'phone' => $karigar->phone,
+                'mobile' => $karigar->phone,
+                'specialty' => $karigar->specialty,
+            ],
+        ], 201);
+    }
+
+    /**
+     * Return order items/samples for the Issue Material modal.
+     */
+    public function karigarsSamples(Request $request): JsonResponse
+    {
+        $raw = $request->query('order_ids', $request->query('order_id', ''));
+        $orderIds = array_values(array_unique(array_filter(
+            array_map(static fn ($v) => (int) trim((string) $v), is_array($raw) ? $raw : explode(',', (string) $raw)),
+            static fn (int $id) => $id > 0
+        )));
+
+        if ($orderIds === []) {
+            return response()->json(['status' => 'success', 'samples' => []]);
+        }
+
+        $samples = OrderItem::with(['order:id,order_unique'])
+            ->whereIn('order_id', $orderIds)
+            ->orderBy('order_id')
+            ->orderBy('sort_order')
+            ->get();
+
+        return response()->json([
+            'status' => 'success',
+            'samples' => $samples,
+        ]);
+    }
+
+    /**
+     * Assign selected pending items and issue metal/cash to a karigar.
+     */
+    public function karigarsIssue(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'order_id' => ['nullable'],
+            'karigar_id' => ['required', 'integer', 'exists:karigars,id'],
+            'selected_item_ids' => ['required'],
+            'approx_weight' => ['nullable', 'numeric', 'min:0'],
+            'less_weight' => ['nullable', 'numeric', 'min:0'],
+            'net_weight' => ['nullable', 'numeric', 'min:0'],
+            'metal_touch' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'wastage_per' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'wastage_gm' => ['nullable', 'numeric', 'min:0'],
+            'approx_fine' => ['nullable', 'numeric', 'min:0'],
+            'fine_issued_gold' => ['nullable', 'numeric', 'min:0'],
+            'fine_issued_silver' => ['nullable', 'numeric', 'min:0'],
+            'cash_issued' => ['nullable', 'numeric', 'min:0'],
+            'online_issued' => ['nullable', 'numeric', 'min:0'],
+            'bank_id' => ['nullable', 'integer', 'exists:banks,id'],
+            'delivery_date' => ['nullable', 'date'],
+            'remark' => ['nullable', 'string', 'max:500'],
+            'request_token' => ['nullable', 'string', 'max:64'],
+        ]);
+
+        $result = $this->orderService->issueToKarigar($validated, auth()->id(), [
+            'ip' => $request->ip(),
+            'ua' => $request->userAgent(),
+        ]);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => $result['created'] ? 'Work assigned to karigar successfully.' : 'Work already assigned to karigar.',
+            'issue' => $result['issue'],
+        ], $result['created'] ? 201 : 200);
+    }
+
+    /**
+     * Return live karigar udhar calculated from assignments (issued minus received, plus labour).
+     */
+    public function karigarUdhar(Karigar $karigar): JsonResponse
+    {
+        return response()->json($this->orderService->calculateKarigarUdhar($karigar->id));
+    }
+
+    /**
+     * Render karigar assignment slip using print.blade.php.
+     */
+    public function assignPrint(Request $request, OrderKarigarAssignment $assignment): View
+    {
+        $assignment->loadMissing([
+            'karigar',
+            'order.customer',
+            'order.party',
+            'order.items',
+            'order.bank',
+        ]);
+
+        $order = $assignment->order;
+        $karigar = $assignment->karigar;
+        $latestIssue = $assignment;
+
+        $this->orderService->logPrint([$order], auth()->id(), [
+            'ip' => $request->ip(),
+            'ua' => $request->userAgent(),
+        ]);
+
+        $party = $order->party ?? $order->customer;
+        $partyType = $order->custo_type === 's' ? 'Supplier' : 'Customer';
+        $partyName = $party
+            ? ($order->custo_type === 's' ? ($party->supplier_name ?? $party->name) : ($party->custo_full_name ?? $party->name))
+            : ($order->custo_name ?? 'Walk-in Customer');
+        $partyPhone = $party
+            ? ($party->custo_fone ?? $party->mobile ?? 'N/A')
+            : ($order->custo_phone ?? 'N/A');
+        $partyAddress = $party?->address ?? 'N/A';
+
+        return view('vendors.orders.receive.print', compact(
+            'order',
+            'karigar',
+            'latestIssue',
+            'partyName',
+            'partyPhone',
+            'partyAddress',
+            'partyType'
+        ));
+    }
+
+    /**
+     * Receive one or more in-process items from karigar.
+     */
+    public function receiveFromKarigar(Request $request, Order $order): JsonResponse
+    {
+        $validated = $request->validate([
+            'items' => ['required', 'array', 'min:1'],
+            'items.*.order_item_id' => ['required', 'integer'],
+            'items.*.received_gross_wt' => ['nullable', 'numeric', 'min:0'],
+            'items.*.received_less_wt' => ['nullable', 'numeric', 'min:0'],
+            'items.*.received_net_wt' => ['nullable', 'numeric', 'min:0'],
+            'items.*.received_fine_wt' => ['nullable', 'numeric', 'min:0'],
+            'items.*.wastage_gm' => ['nullable', 'numeric', 'min:0'],
+            'items.*.labour_paid' => ['nullable', 'numeric', 'min:0'],
+            'remark' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $updatedOrder = $this->orderService->receiveItems($order, $validated, auth()->id(), [
+            'ip' => $request->ip(),
+            'ua' => $request->userAgent(),
+        ]);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => (int) $updatedOrder->status === Order::STATUS_READY
+                ? 'All items received. Order is ready for billing.'
+                : 'Item(s) received from karigar.',
+            'order' => $updatedOrder,
+        ]);
+    }
+
+    /**
+     * Create final bill and deliver a ready (status 2) order.
+     */
+    public function billAndDeliver(Request $request, Order $order): JsonResponse
+    {
+        $validated = $request->validate([
+            'discount' => ['nullable', 'numeric', 'min:0'],
+            'cash_paid' => ['nullable', 'numeric', 'min:0'],
+            'online_paid' => ['nullable', 'numeric', 'min:0'],
+            'bank_id' => ['nullable', 'integer', 'exists:banks,id'],
+            'online_payments' => ['nullable', 'array'],
+            'online_payments.*.amount' => ['required_with:online_payments', 'numeric', 'min:0'],
+            'online_payments.*.bank_id' => ['nullable', 'integer', 'exists:banks,id'],
+            'online_payments.*.bank' => ['nullable', 'string', 'max:100'],
+            'bill_date' => ['nullable', 'date'],
+            'remark' => ['nullable', 'string', 'max:500'],
+            'allow_refund' => ['nullable', 'boolean'],
+            'request_token' => ['nullable', 'string', 'max:64'],
+        ]);
+
+        $result = $this->orderService->billAndDeliver($order, $validated, auth()->id(), [
+            'ip' => $request->ip(),
+            'ua' => $request->userAgent(),
+        ]);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => $result['created'] ? 'Order billed and delivered successfully.' : 'Order already billed.',
+            'bill' => $result['bill'],
+            'print_url' => route('vendor.orders.bill.print', $result['bill']->id),
+        ], $result['created'] ? 201 : 200);
+    }
+
+    /**
+     * Render final customer sale bill and record PRINTED log.
+     */
+    public function printBill(Request $request, OrderBill $bill): View
+    {
+        $bill->loadMissing([
+            'bank',
+            'order.customer',
+            'order.party',
+            'order.items',
+            'order.payments.bank',
+            'order.bank',
+        ]);
+
+        $order = $bill->order;
+        $this->orderService->logPrint([$order], auth()->id(), [
+            'ip' => $request->ip(),
+            'ua' => $request->userAgent(),
+        ]);
+
+        return view('vendors.orders.billing.bill_print', [
+            'bill' => $bill,
+            'order' => $order,
+        ]);
     }
 }

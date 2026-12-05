@@ -4,7 +4,9 @@ namespace App\Services;
 
 use App\Models\Bank;
 use App\Models\Customer;
+use App\Models\Karigar;
 use App\Models\Order;
+use App\Models\OrderBill;
 use App\Models\OrderItem;
 use App\Models\OrderKarigarAssignment;
 use App\Models\OrderLog;
@@ -744,5 +746,755 @@ class OrderService
         } catch (\Throwable) {
             return null;
         }
+    }
+
+    /**
+     * Calculate live karigar udhar (issued minus received) from order_karigar_assignments.
+     *
+     * @return array<string, mixed>
+     */
+    public function calculateKarigarUdhar(int $karigarId): array
+    {
+        $assignments = OrderKarigarAssignment::query()
+            ->where('karigar_id', $karigarId)
+            ->get();
+
+        $issuedGold = 0.0;
+        $receivedGold = 0.0;
+        $issuedSilver = 0.0;
+        $receivedSilver = 0.0;
+        $issuedCash = 0.0;
+        $totalLabour = 0.0;
+
+        foreach ($assignments as $a) {
+            $metal = strtoupper((string) ($a->metal_type ?? 'GOLD'));
+            $goldIssuedRow = (float) ($a->fine_issued_gm ?? 0);
+            $silverIssuedRow = (float) ($a->fine_issued_silver ?? 0);
+
+            if ($metal === 'SILVER') {
+                $issuedSilver += $silverIssuedRow > 0 ? $silverIssuedRow : (float) ($a->approx_fine ?? 0);
+                $receivedSilver += (float) ($a->received_fine_wt ?? 0);
+            } else {
+                $issuedGold += $goldIssuedRow > 0 ? $goldIssuedRow : (float) ($a->approx_fine ?? 0);
+                $receivedGold += (float) ($a->received_fine_wt ?? 0);
+                if ($silverIssuedRow > 0) {
+                    $issuedSilver += $silverIssuedRow;
+                }
+            }
+
+            $issuedCash += (float) ($a->cash_issued ?? 0) + (float) ($a->online_issued ?? 0);
+            $totalLabour += (float) ($a->labour_paid ?? 0);
+        }
+
+        $goldBalance = round($issuedGold - $receivedGold, 3);
+        $silverBalance = round($issuedSilver - $receivedSilver, 3);
+        $cashBalance = round($issuedCash - $totalLabour, 2);
+
+        return [
+            'status' => 'success',
+            'gold' => abs($goldBalance),
+            'gold_status' => $goldBalance >= 0 ? 1 : 0,
+            'silver' => abs($silverBalance),
+            'silver_status' => $silverBalance >= 0 ? 1 : 0,
+            'cash' => abs($cashBalance),
+            'cash_status' => $cashBalance >= 0 ? 1 : 0,
+            'labour' => round($totalLabour, 2),
+            'net' => [
+                'gold' => $goldBalance,
+                'silver' => $silverBalance,
+                'cash' => $cashBalance,
+                'labour' => round($totalLabour, 2),
+            ],
+        ];
+    }
+
+    /**
+     * Assign selected pending order items to a karigar and record issued material/cash inside a DB transaction.
+     *
+     * @param  array<string, mixed>  $validated
+     * @param  array{ip?: ?string, ua?: ?string}  $meta
+     * @return array{issue: OrderKarigarAssignment, assignments: array<int, OrderKarigarAssignment>, created: bool}
+     */
+    public function issueToKarigar(array $validated, ?int $userId = null, array $meta = []): array
+    {
+        $requestToken = ! empty($validated['request_token'])
+            ? trim((string) $validated['request_token'])
+            : null;
+
+        if ($requestToken !== null) {
+            $existing = OrderKarigarAssignment::with(['karigar', 'order'])
+                ->where('request_token', $requestToken)
+                ->first();
+            if ($existing) {
+                return [
+                    'issue' => $existing,
+                    'assignments' => [$existing],
+                    'created' => false,
+                ];
+            }
+        }
+
+        $karigar = Karigar::findOrFail((int) $validated['karigar_id']);
+        $itemIds = $this->normalizeIntIds($validated['selected_item_ids'] ?? []);
+        if ($itemIds === []) {
+            throw ValidationException::withMessages([
+                'selected_item_ids' => ['Please select at least one pending item to assign.'],
+            ]);
+        }
+
+        $onlineIssued = round(max(0.0, (float) ($validated['online_issued'] ?? 0)), 2);
+        $bankId = ! empty($validated['bank_id']) ? (int) $validated['bank_id'] : null;
+        if ($onlineIssued > 0 && $bankId === null) {
+            throw ValidationException::withMessages([
+                'bank_id' => ['Please select a bank for online/bank amount issued.'],
+            ]);
+        }
+
+        return DB::transaction(function () use ($validated, $karigar, $itemIds, $onlineIssued, $bankId, $requestToken, $userId, $meta): array {
+            if ($requestToken !== null) {
+                $dup = OrderKarigarAssignment::with(['karigar', 'order'])
+                    ->where('request_token', $requestToken)
+                    ->first();
+                if ($dup) {
+                    return [
+                        'issue' => $dup,
+                        'assignments' => [$dup],
+                        'created' => false,
+                    ];
+                }
+            }
+
+            $itemsPreview = OrderItem::whereIn('id', $itemIds)->get(['id', 'order_id']);
+            if ($itemsPreview->count() !== count($itemIds)) {
+                throw ValidationException::withMessages([
+                    'selected_item_ids' => ['One or more selected items were not found.'],
+                ]);
+            }
+
+            $orderIds = $itemsPreview->pluck('order_id')->unique()->values()->all();
+            $orders = Order::whereIn('id', $orderIds)->lockForUpdate()->get()->keyBy('id');
+            if ($orders->count() !== count($orderIds)) {
+                throw new DomainException('One or more orders were not found.', 404);
+            }
+
+            $items = OrderItem::whereIn('id', $itemIds)->lockForUpdate()->get();
+            foreach ($items as $item) {
+                if ((string) $item->status !== 'pending' || $item->karigar_assignment_id !== null) {
+                    throw ValidationException::withMessages([
+                        'selected_item_ids' => ["Item '{$item->product_name}' is already assigned and cannot be assigned twice."],
+                    ]);
+                }
+            }
+
+            $grouped = $items->groupBy('order_id');
+            $assignments = [];
+            $isFirst = true;
+
+            $cashIssued = round(max(0.0, (float) ($validated['cash_issued'] ?? 0)), 2);
+            $fineIssuedGold = round(max(0.0, (float) ($validated['fine_issued_gold'] ?? 0)), 3);
+            $fineIssuedSilver = round(max(0.0, (float) ($validated['fine_issued_silver'] ?? 0)), 3);
+            $deliveryDate = ! empty($validated['delivery_date']) ? (string) $validated['delivery_date'] : null;
+            $remark = isset($validated['remark']) ? trim((string) $validated['remark']) : null;
+
+            foreach ($grouped as $orderId => $orderItems) {
+                /** @var Order $order */
+                $order = $orders->get((int) $orderId);
+                $fromStage = $order->stage;
+                $oldStatus = (int) $order->status;
+
+                $grossSum = round((float) $orderItems->sum(fn (OrderItem $i) => (float) $i->gross_wt * ($i->qty ?: 1)), 3);
+                $lessSum = round((float) $orderItems->sum(fn (OrderItem $i) => (float) $i->less_wt * ($i->qty ?: 1)), 3);
+                $netSum = round((float) $orderItems->sum(fn (OrderItem $i) => (float) $i->net_wt * ($i->qty ?: 1)), 3);
+                $fineSum = round((float) $orderItems->sum(fn (OrderItem $i) => (float) $i->fine_wt * ($i->qty ?: 1)), 3);
+                $firstMetal = strtoupper((string) ($orderItems->first()->metal_type ?? 'GOLD'));
+                $avgTouch = $netSum > 0
+                    ? round((float) $orderItems->sum(fn (OrderItem $i) => (float) $i->net_wt * ($i->qty ?: 1) * (float) $i->touch) / $netSum, 2)
+                    : (float) ($orderItems->first()->touch ?? 0);
+
+                $useApproxGross = $isFirst && isset($validated['approx_weight']) && $validated['approx_weight'] !== '' && $validated['approx_weight'] !== null
+                    ? round((float) $validated['approx_weight'], 3) : $grossSum;
+                $useApproxLess = $isFirst && isset($validated['less_weight']) && $validated['less_weight'] !== '' && $validated['less_weight'] !== null
+                    ? round((float) $validated['less_weight'], 3) : $lessSum;
+                $useApproxNet = $isFirst && isset($validated['net_weight']) && $validated['net_weight'] !== '' && $validated['net_weight'] !== null
+                    ? round((float) $validated['net_weight'], 3) : $netSum;
+                $useTouch = $isFirst && isset($validated['metal_touch']) && $validated['metal_touch'] !== '' && $validated['metal_touch'] !== null
+                    ? round((float) $validated['metal_touch'], 2) : $avgTouch;
+                $useWastagePer = $isFirst ? round(max(0.0, (float) ($validated['wastage_per'] ?? 0)), 2) : 0.0;
+                $useWastageGm = $isFirst ? round(max(0.0, (float) ($validated['wastage_gm'] ?? 0)), 3) : 0.0;
+                $useApproxFine = $isFirst && isset($validated['approx_fine']) && $validated['approx_fine'] !== '' && $validated['approx_fine'] !== null
+                    ? round((float) $validated['approx_fine'], 3) : $fineSum;
+
+                $orderItemIds = $orderItems->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+
+                $assignment = OrderKarigarAssignment::create([
+                    'order_id' => $order->id,
+                    'request_token' => $isFirst ? $requestToken : null,
+                    'karigar_id' => $karigar->id,
+                    'order_item_id' => $orderItemIds,
+                    'metal_type' => $firstMetal,
+                    'approx_weight' => $useApproxGross,
+                    'less_weight' => $useApproxLess,
+                    'net_weight' => $useApproxNet,
+                    'metal_touch' => $useTouch,
+                    'wastage_per' => $useWastagePer,
+                    'wastage_gm' => $useWastageGm,
+                    'approx_fine' => $useApproxFine,
+                    'fine_issued_gm' => $isFirst ? $fineIssuedGold : 0,
+                    'fine_issued_silver' => $isFirst ? $fineIssuedSilver : 0,
+                    'cash_issued' => $isFirst ? $cashIssued : 0,
+                    'online_issued' => $isFirst ? $onlineIssued : 0,
+                    'bank_id' => $isFirst ? $bankId : null,
+                    'delivery_date' => $deliveryDate,
+                    'status' => 'issued',
+                    'remark' => $remark ?: null,
+                ]);
+
+                OrderItem::whereIn('id', $orderItemIds)->update([
+                    'karigar_assignment_id' => $assignment->id,
+                    'status' => 'in_process',
+                ]);
+
+                $order->update([
+                    'status' => Order::STATUS_IN_PROCESS,
+                    'karigar_id' => $karigar->id,
+                ]);
+
+                OrderLog::create([
+                    'order_id' => $order->id,
+                    'action' => 'ASSIGNED',
+                    'from_stage' => $fromStage,
+                    'to_stage' => 'karigar',
+                    'new_values' => [
+                        'assignment_id' => $assignment->id,
+                        'karigar_id' => $karigar->id,
+                        'karigar_name' => $karigar->name,
+                        'item_ids' => $orderItemIds,
+                        'approx_fine' => $useApproxFine,
+                        'fine_issued_gm' => $assignment->fine_issued_gm,
+                        'fine_issued_silver' => $assignment->fine_issued_silver,
+                    ],
+                    'remark' => "Assigned to karigar {$karigar->name}",
+                    'user_id' => $userId,
+                    'ip_address' => $meta['ip'] ?? null,
+                    'user_agent' => $meta['ua'] ?? null,
+                    'created_at' => now(),
+                ]);
+
+                if ($oldStatus !== Order::STATUS_IN_PROCESS) {
+                    OrderLog::create([
+                        'order_id' => $order->id,
+                        'action' => 'STAGE_CHANGED',
+                        'from_stage' => $fromStage,
+                        'to_stage' => 'karigar',
+                        'old_values' => ['status' => $oldStatus],
+                        'new_values' => ['status' => Order::STATUS_IN_PROCESS],
+                        'remark' => 'Order moved to karigar',
+                        'user_id' => $userId,
+                        'ip_address' => $meta['ip'] ?? null,
+                        'user_agent' => $meta['ua'] ?? null,
+                        'created_at' => now(),
+                    ]);
+                }
+
+                $assignments[] = $assignment->load(['karigar', 'order']);
+                $isFirst = false;
+            }
+
+            return [
+                'issue' => $assignments[0],
+                'assignments' => $assignments,
+                'created' => true,
+            ];
+        });
+    }
+
+    /**
+     * Receive one or more in-process items from karigar and advance order to ready (2) when all items are received.
+     *
+     * @param  array<string, mixed>  $validated
+     * @param  array{ip?: ?string, ua?: ?string}  $meta
+     */
+    public function receiveItems(Order $order, array $validated, ?int $userId = null, array $meta = []): Order
+    {
+        return DB::transaction(function () use ($order, $validated, $userId, $meta): Order {
+            $lockedOrder = Order::where('id', $order->id)->lockForUpdate()->firstOrFail();
+            $fromStage = $lockedOrder->stage;
+            $oldStatus = (int) $lockedOrder->status;
+
+            $itemsPayload = (array) ($validated['items'] ?? []);
+            if ($itemsPayload === []) {
+                throw ValidationException::withMessages([
+                    'items' => ['Please provide at least one item to receive.'],
+                ]);
+            }
+
+            $snapshotOverrides = [
+                'making_weight_basis' => $lockedOrder->making_weight_basis ?? 'gross',
+                'fine_formula' => $lockedOrder->fine_formula ?? 'tunch_wastage',
+                'amount_round' => $lockedOrder->amount_round ?? 1,
+            ];
+            $settings = $this->calculator->resolveSettings($snapshotOverrides);
+
+            $orderItems = OrderItem::where('order_id', $lockedOrder->id)->lockForUpdate()->get()->keyBy('id');
+            $touchedAssignmentIds = [];
+            $assignmentDeltas = [];
+            $receivedIds = [];
+
+            foreach ($itemsPayload as $row) {
+                $itemId = (int) ($row['order_item_id'] ?? $row['id'] ?? 0);
+                /** @var OrderItem|null $item */
+                $item = $orderItems->get($itemId);
+                if (! $item) {
+                    throw ValidationException::withMessages([
+                        'items' => ["Order item #{$itemId} does not belong to this order."],
+                    ]);
+                }
+                if ((string) $item->status !== 'in_process') {
+                    throw ValidationException::withMessages([
+                        'items' => ["Item '{$item->product_name}' is not in process and cannot be received."],
+                    ]);
+                }
+
+                $qty = max(1, (int) $item->qty);
+                $gross = round(max(0.0, (float) ($row['received_gross_wt'] ?? $row['gross_wt'] ?? $item->gross_wt)), 3);
+                $less = round(max(0.0, (float) ($row['received_less_wt'] ?? $row['less_wt'] ?? $item->less_wt)), 3);
+                if ($less > $gross) {
+                    $less = $gross;
+                }
+                $net = isset($row['received_net_wt']) && $row['received_net_wt'] !== '' && $row['received_net_wt'] !== null
+                    ? round(max(0.0, (float) $row['received_net_wt']), 3)
+                    : round(max(0.0, $gross - $less), 3);
+
+                $wastageGm = isset($row['wastage_gm']) && $row['wastage_gm'] !== '' && $row['wastage_gm'] !== null
+                    ? round(max(0.0, (float) $row['wastage_gm']), 3)
+                    : round((float) $item->wastage_per, 3);
+
+                $calcItem = $this->calculator->calculateItem([
+                    'metal_type' => $item->metal_type,
+                    'jewellery_type' => $item->jewellery_type,
+                    'product_name' => $item->product_name,
+                    'purity' => $item->purity,
+                    'touch' => $item->touch,
+                    'size' => $item->size,
+                    'qty' => $qty,
+                    'gross_wt' => $gross,
+                    'less_wt' => $less,
+                    'wastage_gm' => $wastageGm,
+                    'rate' => $item->rate,
+                    'rate_unit' => $item->rate_unit,
+                    'making_charge' => $item->making_charge,
+                    'making_type' => $item->making_type,
+                    'labor_charge' => $item->labor_charge,
+                ], $settings);
+
+                $fine = isset($row['received_fine_wt']) && $row['received_fine_wt'] !== '' && $row['received_fine_wt'] !== null
+                    ? round(max(0.0, (float) $row['received_fine_wt']), 3)
+                    : $calcItem['fine_wt'];
+
+                $metalValue = round($fine * (float) $item->rate * $qty, 2);
+                $makingTotal = (float) $calcItem['making_total'];
+                $rawTotal = $metalValue + $makingTotal;
+                $totalAmount = match ((int) $settings['amount_round']) {
+                    10 => round(round($rawTotal / 10, 0, PHP_ROUND_HALF_UP) * 10, 2),
+                    1 => round(round($rawTotal, 0, PHP_ROUND_HALF_UP), 2),
+                    default => round($rawTotal, 2),
+                };
+
+                $labourPaid = round(max(0.0, (float) ($row['labour_paid'] ?? 0)), 2);
+
+                $item->update([
+                    'gross_wt' => $gross,
+                    'less_wt' => $less,
+                    'net_wt' => $net,
+                    'wastage_per' => $wastageGm,
+                    'wastage_percent' => $net > 0 ? round(($wastageGm / $net) * 100, 2) : 0.00,
+                    'fine_wt' => $fine,
+                    'making_total' => $makingTotal,
+                    'metal_value' => $metalValue,
+                    'total_amount' => $totalAmount,
+                    'status' => 'received',
+                ]);
+
+                $receivedIds[] = $item->id;
+
+                if ($item->karigar_assignment_id) {
+                    $aid = (int) $item->karigar_assignment_id;
+                    $touchedAssignmentIds[] = $aid;
+                    $assignmentDeltas[$aid]['gross'] = ($assignmentDeltas[$aid]['gross'] ?? 0) + ($gross * $qty);
+                    $assignmentDeltas[$aid]['less'] = ($assignmentDeltas[$aid]['less'] ?? 0) + ($less * $qty);
+                    $assignmentDeltas[$aid]['net'] = ($assignmentDeltas[$aid]['net'] ?? 0) + ($net * $qty);
+                    $assignmentDeltas[$aid]['fine'] = ($assignmentDeltas[$aid]['fine'] ?? 0) + ($fine * $qty);
+                    $assignmentDeltas[$aid]['labour'] = ($assignmentDeltas[$aid]['labour'] ?? 0) + $labourPaid;
+                }
+            }
+
+            $touchedAssignmentIds = array_values(array_unique($touchedAssignmentIds));
+            if ($touchedAssignmentIds !== []) {
+                $assignments = OrderKarigarAssignment::whereIn('id', $touchedAssignmentIds)->lockForUpdate()->get();
+                $freshItemsById = OrderItem::where('order_id', $lockedOrder->id)->get()->keyBy('id');
+
+                foreach ($assignments as $assignment) {
+                    $d = $assignmentDeltas[$assignment->id] ?? [];
+                    $assignedItemIds = is_array($assignment->order_item_id) && $assignment->order_item_id !== []
+                        ? array_map('intval', $assignment->order_item_id)
+                        : $freshItemsById->where('karigar_assignment_id', $assignment->id)->pluck('id')->all();
+
+                    $allClosed = true;
+                    foreach ($assignedItemIds as $aid) {
+                        $it = $freshItemsById->get($aid);
+                        if ($it && ! in_array((string) $it->status, ['received', 'delivered'], true)) {
+                            $allClosed = false;
+                            break;
+                        }
+                    }
+
+                    $assignment->update([
+                        'received_gross_wt' => round((float) $assignment->received_gross_wt + (float) ($d['gross'] ?? 0), 3),
+                        'received_less_wt' => round((float) $assignment->received_less_wt + (float) ($d['less'] ?? 0), 3),
+                        'received_net_wt' => round((float) $assignment->received_net_wt + (float) ($d['net'] ?? 0), 3),
+                        'received_fine_wt' => round((float) $assignment->received_fine_wt + (float) ($d['fine'] ?? 0), 3),
+                        'labour_paid' => round((float) $assignment->labour_paid + (float) ($d['labour'] ?? 0), 2),
+                        'status' => $allClosed ? 'received' : 'issued',
+                        'received_at' => $allClosed ? now() : $assignment->received_at,
+                    ]);
+                }
+            }
+
+            // Recompute order totals from updated items & saved misc/advances
+            $freshItems = OrderItem::where('order_id', $lockedOrder->id)->get();
+            $newTotalMaking = round((float) $freshItems->sum('making_total'), 2);
+            $newItemsTotal = round((float) $freshItems->sum('total_amount'), 2);
+            $newTotalPayable = round($newItemsTotal + (float) $lockedOrder->misc_charges, 2);
+            $totalAdvance = round((float) $lockedOrder->cash_adv + (float) $lockedOrder->online_adv + (float) $lockedOrder->metal_adv_amount, 2);
+            $newBalanceDue = round($newTotalPayable - $totalAdvance, 2);
+
+            $allOrderItemsReceived = $freshItems->isNotEmpty()
+                && $freshItems->every(fn (OrderItem $i) => in_array((string) $i->status, ['received', 'delivered'], true));
+
+            $newStatus = $allOrderItemsReceived ? Order::STATUS_READY : Order::STATUS_IN_PROCESS;
+
+            $lockedOrder->update([
+                'total_making' => $newTotalMaking,
+                'total_payable' => $newTotalPayable,
+                'balance_due' => $newBalanceDue,
+                'status' => $newStatus,
+            ]);
+
+            OrderLog::create([
+                'order_id' => $lockedOrder->id,
+                'action' => 'RECEIVED',
+                'from_stage' => $fromStage,
+                'to_stage' => $lockedOrder->fresh()->stage,
+                'new_values' => [
+                    'received_item_ids' => $receivedIds,
+                    'total_payable' => $newTotalPayable,
+                ],
+                'remark' => trim((string) ($validated['remark'] ?? '')) ?: 'Item(s) received from karigar',
+                'user_id' => $userId,
+                'ip_address' => $meta['ip'] ?? null,
+                'user_agent' => $meta['ua'] ?? null,
+                'created_at' => now(),
+            ]);
+
+            if ($oldStatus !== $newStatus && $newStatus === Order::STATUS_READY) {
+                OrderLog::create([
+                    'order_id' => $lockedOrder->id,
+                    'action' => 'STAGE_CHANGED',
+                    'from_stage' => $fromStage,
+                    'to_stage' => 'billing',
+                    'old_values' => ['status' => $oldStatus],
+                    'new_values' => ['status' => $newStatus],
+                    'remark' => 'All items received; ready for billing',
+                    'user_id' => $userId,
+                    'ip_address' => $meta['ip'] ?? null,
+                    'user_agent' => $meta['ua'] ?? null,
+                    'created_at' => now(),
+                ]);
+            }
+
+            return $lockedOrder->load(['items.karigarAssignment.karigar', 'payments.bank', 'customer', 'karigarIssues.karigar']);
+        });
+    }
+
+    /**
+     * Create final bill and deliver a ready (status 2) order inside a DB transaction.
+     *
+     * @param  array<string, mixed>  $validated
+     * @param  array{ip?: ?string, ua?: ?string}  $meta
+     * @return array{bill: OrderBill, created: bool}
+     */
+    public function billAndDeliver(Order $order, array $validated, ?int $userId = null, array $meta = []): array
+    {
+        $requestToken = ! empty($validated['request_token'])
+            ? trim((string) $validated['request_token'])
+            : null;
+
+        if ($requestToken !== null) {
+            $existing = OrderBill::with(['order.items', 'order.customer', 'order.payments.bank', 'bank'])
+                ->where('request_token', $requestToken)
+                ->first();
+            if ($existing) {
+                return ['bill' => $existing, 'created' => false];
+            }
+        }
+
+        $maxRetries = 3;
+        for ($attempt = 1; $attempt <= $maxRetries; $attempt++) {
+            try {
+                $result = DB::transaction(function () use ($order, $validated, $requestToken, $userId, $meta): array {
+                    if ($requestToken !== null) {
+                        $dup = OrderBill::with(['order.items', 'order.customer', 'order.payments.bank', 'bank'])
+                            ->where('request_token', $requestToken)
+                            ->first();
+                        if ($dup) {
+                            return ['bill' => $dup, 'created' => false];
+                        }
+                    }
+
+                    $lockedOrder = Order::with(['items', 'payments', 'bills'])
+                        ->where('id', $order->id)
+                        ->lockForUpdate()
+                        ->firstOrFail();
+
+                    if ($lockedOrder->bills->isNotEmpty() || (int) $lockedOrder->status === Order::STATUS_DELIVERED) {
+                        throw ValidationException::withMessages([
+                            'order' => ['This order has already been billed.'],
+                        ]);
+                    }
+
+                    if ((int) $lockedOrder->status !== Order::STATUS_READY) {
+                        throw ValidationException::withMessages([
+                            'order' => ['Order must be ready (status 2) before billing.'],
+                        ]);
+                    }
+
+                    $itemsTotal = round((float) $lockedOrder->items->sum('total_amount'), 2);
+                    $miscCharges = round((float) $lockedOrder->misc_charges, 2);
+                    $grossTotal = round($itemsTotal + $miscCharges, 2);
+
+                    $discount = round(max(0.0, (float) ($validated['discount'] ?? 0)), 2);
+                    if ($discount > $grossTotal) {
+                        throw ValidationException::withMessages([
+                            'discount' => ['Discount cannot exceed total amount.'],
+                        ]);
+                    }
+
+                    $totalAmount = round($grossTotal - $discount, 2);
+
+                    $orderAdvanceCashOnline = $lockedOrder->payments
+                        ->where('source', 'ORDER_ADVANCE')
+                        ->sum('amount');
+                    if ((float) $orderAdvanceCashOnline <= 0) {
+                        $orderAdvanceCashOnline = (float) $lockedOrder->cash_adv + (float) $lockedOrder->online_adv;
+                    }
+                    $advanceAdjusted = round((float) $orderAdvanceCashOnline + (float) $lockedOrder->metal_adv_amount, 2);
+
+                    $cashPaid = round(max(0.0, (float) ($validated['cash_paid'] ?? 0)), 2);
+                    $onlinePayments = $this->normalizeBillOnlinePayments($validated);
+                    $onlinePaid = round((float) collect($onlinePayments)->sum('amount'), 2);
+                    $paidNow = round($cashPaid + $onlinePaid, 2);
+
+                    $balance = round($totalAmount - $advanceAdjusted - $paidNow, 2);
+                    $allowRefund = (bool) ($validated['allow_refund'] ?? false);
+                    if ($balance < 0 && ! $allowRefund) {
+                        throw ValidationException::withMessages([
+                            'paid_now' => ['Payment exceeds remaining balance.'],
+                        ]);
+                    }
+
+                    $paymentMode = match (true) {
+                        $cashPaid > 0 && $onlinePaid > 0 => 'BOTH',
+                        $onlinePaid > 0 => 'ONLINE',
+                        $cashPaid > 0 => 'CASH',
+                        default => null,
+                    };
+                    $primaryBankId = $this->resolvePrimaryBankId($onlinePayments, $validated['bank_id'] ?? null);
+                    $billDate = ! empty($validated['bill_date'])
+                        ? (string) $validated['bill_date']
+                        : now('Asia/Kolkata')->format('Y-m-d');
+
+                    $bill = OrderBill::create([
+                        'order_id' => $lockedOrder->id,
+                        'bill_no' => OrderBill::nextBillNo(true),
+                        'request_token' => $requestToken,
+                        'bill_date' => $billDate,
+                        'items_total' => $itemsTotal,
+                        'misc_charges' => $miscCharges,
+                        'discount' => $discount,
+                        'total_amount' => $totalAmount,
+                        'advance_adjusted' => $advanceAdjusted,
+                        'paid_now' => $paidNow,
+                        'payment_mode' => $paymentMode,
+                        'bank_id' => $primaryBankId,
+                        'balance' => $balance,
+                        'remark' => isset($validated['remark']) ? trim((string) $validated['remark']) : null,
+                    ]);
+
+                    $now = now();
+                    $sortOrder = (int) $lockedOrder->payments->max('sort_order');
+                    if ($cashPaid > 0) {
+                        OrderPayment::create([
+                            'order_id' => $lockedOrder->id,
+                            'mode' => 'CASH',
+                            'bank_id' => null,
+                            'bank_name' => null,
+                            'amount' => $cashPaid,
+                            'source' => 'SALE_SETTLEMENT',
+                            'sort_order' => ++$sortOrder,
+                            'paid_at' => $now,
+                        ]);
+                    }
+                    foreach ($onlinePayments as $pay) {
+                        OrderPayment::create([
+                            'order_id' => $lockedOrder->id,
+                            'mode' => 'ONLINE',
+                            'bank_id' => $pay['bank_id'],
+                            'bank_name' => $pay['bank'],
+                            'amount' => $pay['amount'],
+                            'source' => 'SALE_SETTLEMENT',
+                            'sort_order' => ++$sortOrder,
+                            'paid_at' => $now,
+                        ]);
+                    }
+
+                    OrderItem::where('order_id', $lockedOrder->id)->update(['status' => 'delivered']);
+                    $lockedOrder->update([
+                        'total_payable' => $totalAmount,
+                        'balance_due' => $balance,
+                        'status' => Order::STATUS_DELIVERED,
+                    ]);
+
+                    OrderLog::create([
+                        'order_id' => $lockedOrder->id,
+                        'action' => 'BILLED',
+                        'from_stage' => 'billing',
+                        'to_stage' => 'delivered',
+                        'new_values' => [
+                            'bill_id' => $bill->id,
+                            'bill_no' => $bill->bill_no,
+                            'total_amount' => $totalAmount,
+                            'advance_adjusted' => $advanceAdjusted,
+                            'paid_now' => $paidNow,
+                            'balance' => $balance,
+                        ],
+                        'remark' => "Billed ({$bill->bill_no}) and delivered",
+                        'user_id' => $userId,
+                        'ip_address' => $meta['ip'] ?? null,
+                        'user_agent' => $meta['ua'] ?? null,
+                        'created_at' => $now,
+                    ]);
+
+                    OrderLog::create([
+                        'order_id' => $lockedOrder->id,
+                        'action' => 'STAGE_CHANGED',
+                        'from_stage' => 'billing',
+                        'to_stage' => 'delivered',
+                        'old_values' => ['status' => Order::STATUS_READY],
+                        'new_values' => ['status' => Order::STATUS_DELIVERED],
+                        'remark' => 'Order delivered to customer',
+                        'user_id' => $userId,
+                        'ip_address' => $meta['ip'] ?? null,
+                        'user_agent' => $meta['ua'] ?? null,
+                        'created_at' => $now,
+                    ]);
+
+                    return [
+                        'bill' => $bill->load(['order.items', 'order.customer', 'order.payments.bank', 'bank']),
+                        'created' => true,
+                    ];
+                });
+
+                return $result;
+            } catch (UniqueConstraintViolationException|QueryException $e) {
+                $isUnique = $e instanceof UniqueConstraintViolationException
+                    || ((string) $e->getCode() === '23000');
+
+                if ($isUnique && $requestToken !== null && str_contains($e->getMessage(), 'request_token')) {
+                    $dup = OrderBill::with(['order.items', 'order.customer', 'order.payments.bank', 'bank'])
+                        ->where('request_token', $requestToken)
+                        ->first();
+                    if ($dup) {
+                        return ['bill' => $dup, 'created' => false];
+                    }
+                }
+
+                if ($isUnique && $attempt < $maxRetries) {
+                    continue;
+                }
+
+                throw $e;
+            }
+        }
+
+        throw new \RuntimeException('Unable to allocate unique bill number.');
+    }
+
+    /**
+     * @return array<int, int>
+     */
+    protected function normalizeIntIds(mixed $raw): array
+    {
+        if (is_array($raw)) {
+            $candidates = $raw;
+        } elseif (is_scalar($raw) && trim((string) $raw) !== '') {
+            $candidates = explode(',', (string) $raw);
+        } else {
+            $candidates = [];
+        }
+
+        return array_values(array_unique(array_filter(
+            array_map(static fn ($v) => (int) trim((string) $v), $candidates),
+            static fn (int $id) => $id > 0
+        )));
+    }
+
+    /**
+     * @param  array<string, mixed>  $validated
+     * @return array<int, array{amount: float, bank_id: ?int, bank: ?string}>
+     */
+    protected function normalizeBillOnlinePayments(array $validated): array
+    {
+        $rows = (array) ($validated['online_payments'] ?? []);
+        $normalized = [];
+
+        if (! empty($rows)) {
+            $bankIds = collect($rows)->pluck('bank_id')->filter()->unique()->values()->all();
+            $banksMap = ! empty($bankIds)
+                ? Bank::whereIn('id', $bankIds)->pluck('name', 'id')->all()
+                : [];
+
+            foreach ($rows as $row) {
+                if (! is_array($row)) {
+                    continue;
+                }
+                $amount = round(max(0.0, (float) ($row['amount'] ?? 0)), 2);
+                if ($amount <= 0) {
+                    continue;
+                }
+                $bankId = ! empty($row['bank_id']) ? (int) $row['bank_id'] : null;
+                $bankName = $bankId ? ($banksMap[$bankId] ?? ($row['bank'] ?? null)) : ($row['bank'] ?? null);
+
+                $normalized[] = [
+                    'amount' => $amount,
+                    'bank_id' => $bankId,
+                    'bank' => $bankName ? trim((string) $bankName) : null,
+                ];
+            }
+
+            return $normalized;
+        }
+
+        $fallbackOnline = round(max(0.0, (float) ($validated['online_paid'] ?? 0)), 2);
+        if ($fallbackOnline > 0) {
+            $bankId = ! empty($validated['bank_id']) ? (int) $validated['bank_id'] : null;
+            $bankName = $bankId ? Bank::where('id', $bankId)->value('name') : null;
+            $normalized[] = [
+                'amount' => $fallbackOnline,
+                'bank_id' => $bankId,
+                'bank' => $bankName,
+            ];
+        }
+
+        return $normalized;
     }
 }

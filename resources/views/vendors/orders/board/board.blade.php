@@ -272,3 +272,5 @@
 
 @include('vendors.orders.modals.assign_karigar')
 @include('vendors.orders.modals.issue_material')
+{{-- NEW ADDITION (myapp10): Phase 5 receive from karigar & bill/deliver modals --}}
+@include('vendors.orders.modals.receive_and_bill')
