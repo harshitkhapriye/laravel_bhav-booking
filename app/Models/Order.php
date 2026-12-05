@@ -14,8 +14,11 @@ class Order extends Model
     use HasFactory, SoftDeletes;
 
     public const STATUS_PENDING = 0;
+
     public const STATUS_IN_PROCESS = 1;
+
     public const STATUS_READY = 2;
+
     public const STATUS_DELIVERED = 3;
 
     protected $fillable = [
@@ -314,7 +317,7 @@ class Order extends Model
         }
 
         $lastOrder = $query->first();
-        $pattern = '/' . preg_quote($prefix, '/') . '(\d+)/i';
+        $pattern = '/'.preg_quote($prefix, '/').'(\d+)/i';
 
         if ($lastOrder && preg_match($pattern, $lastOrder->order_unique, $matches)) {
             $nextNumber = intval($matches[1]) + 1;

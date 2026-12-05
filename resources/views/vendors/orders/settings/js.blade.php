@@ -39,7 +39,13 @@ $(function () {
     // controls -> values
     $root.on('click', '.jos-one .jos-sw', function () { var k = $(this).closest('[data-key]').data('key'); cur[k] = !cur[k]; draw(); });
     $root.on('change', '.jos-one select', function () { cur[$(this).closest('[data-key]').data('key')] = this.value; draw(); });
-    $root.on('input', '.jos-one input', function () { var $w = $(this).closest('[data-key]'); cur[$w.data('key')] = $w.data('type') === 'number' ? (parseInt(this.value, 10) || 0) : this.value; draw(); });
+    $root.on('input', '.jos-one input', function () { var $w = $(this).closest('[data-key]'); if ($w.data('type') === 'mpin') return; cur[$w.data('key')] = $w.data('type') === 'number' ? (parseInt(this.value, 10) || 0) : this.value; draw(); });
+    // NEW ADDITION (myapp10): mark bar dirty when M-PIN inputs are typed
+    $root.on('input', '.jos-mpin-wrap input', function () {
+        var hasNew = ($('.jos-mpin-new').val() || '').trim() !== '';
+        $('#jos-bar').toggleClass('dirty', hasNew || !same(cur, saved));
+        $('#jos-bar-t').text((hasNew || !same(cur, saved)) ? 'You have unsaved changes' : 'All changes saved');
+    });
     $root.on('click', '.jos-card', function () { cur[$(this).closest('[data-key]').data('key')] = String($(this).data('val')); draw(); });
     $root.on('click', '.jos-multi .jos-sw', function () {
         var $w = $(this).closest('[data-key]'), k = $w.data('key'), v = String($(this).data('val')), L = (cur[k] || []).slice(), i = L.indexOf(v), max = +$w.data('max') || 0;
@@ -79,10 +85,23 @@ $(function () {
     /* NEW ADDITION (v12.1): save -> server; keys the server does not return are kept in this browser */
     $('#jos-save').on('click', function () {
         var $b = $(this); if ($b.prop('disabled')) return; $b.prop('disabled', true);
-        var send = {}; Object.keys(cur).forEach(function (k) { if (SKIP_KEYS.indexOf(k) < 0 && LOCAL_KEYS.indexOf(k) < 0) send[k] = cur[k]; });
+        var send = {}; Object.keys(cur).forEach(function (k) { if (SKIP_KEYS.indexOf(k) < 0 && LOCAL_KEYS.indexOf(k) < 0 && k !== 'delete_mpin') send[k] = cur[k]; });
+        // NEW ADDITION (myapp10): include M-PIN change fields only when a new M-PIN is entered
+        var newPin = ($('.jos-mpin-new').val() || '').trim();
+        if (newPin !== '') {
+            send.delete_mpin = newPin;
+            send.delete_mpin_confirmation = ($('.jos-mpin-conf').val() || '').trim();
+            var curPin = ($('.jos-mpin-cur').val() || '').trim();
+            if (curPin !== '') send.current_mpin = curPin;
+        }
         $.ajax({ url: $root.data('save-url'), method: 'POST', contentType: 'application/json', headers: { 'X-CSRF-TOKEN': CSRF }, data: JSON.stringify({ settings: send }) })
             .done(function (res) {
                 if (!(res && res.status === 'success')) return toast('error', (res && res.message) || 'Could not save settings');
+                $('.jos-mpin-wrap input').val('');
+                if (typeof res.mpin_is_set === 'boolean') {
+                    $('#jos-mpin-status').toggleClass('badge-success', res.mpin_is_set).toggleClass('badge-secondary', !res.mpin_is_set).text(res.mpin_is_set ? 'M-PIN is set' : 'M-PIN not set (default in use)');
+                    $('#jos-mpin-cur-wrap').toggle(res.mpin_is_set);
+                }
                 var srv = res.settings || {}, L = lsGet(), local = [];
                 Object.keys(cur).forEach(function (k) { if (SKIP_KEYS.indexOf(k) < 0 && !(k in srv)) { L[k] = cur[k]; local.push(k); } });
                 if (local.length && !lsSet(L)) toast('warning', 'Images are too big to keep in this browser. Use smaller images.');

@@ -27,9 +27,7 @@ use Illuminate\View\View;
 
 class OrderController extends Controller
 {
-    public function __construct(protected OrderService $orderService)
-    {
-    }
+    public function __construct(protected OrderService $orderService) {}
 
     /**
      * Order receive list page (board view + AJAX paginated listbody).
@@ -492,7 +490,7 @@ class OrderController extends Controller
 
     protected function guardDeleteMpin(Request $request): JsonResponse|RedirectResponse|null
     {
-        $rateKey = 'order-delete-mpin:' . (auth()->id() ?? 'guest') . '|' . (string) $request->ip();
+        $rateKey = 'order-delete-mpin:'.(auth()->id() ?? 'guest').'|'.(string) $request->ip();
 
         if (RateLimiter::tooManyAttempts($rateKey, 5)) {
             return $this->deleteErrorResponse($request, 'Too many attempts, try again later', 429);
@@ -578,7 +576,7 @@ class OrderController extends Controller
         $karigars = Karigar::query()
             ->where('shop_id', (int) config('shop.id', 1))
             ->when($keyword !== '', function ($q) use ($keyword): void {
-                $like = '%' . addcslashes($keyword, '%_\\') . '%';
+                $like = '%'.addcslashes($keyword, '%_\\').'%';
                 $q->where(function ($sub) use ($like): void {
                     $sub->where('name', 'like', $like)
                         ->orWhere('phone', 'like', $like)
@@ -598,12 +596,12 @@ class OrderController extends Controller
                 $safeName = e($k->name);
                 $jsName = e(json_encode($k->name));
                 $safePhone = e($k->phone ?? 'N/A');
-                $safeSpec = $k->specialty ? '<span class="badge badge-light border text-muted ml-2">' . e($k->specialty) . '</span>' : '';
-                $html .= '<div class="karigar-item p-3 mb-2 border rounded d-flex justify-content-between align-items-center" style="cursor:pointer;border-radius:12px!important;" onclick="assignToKarigar(' . $safeId . ', ' . $jsName . ')">'
-                    . '<div><div class="fw-800 text-dark">' . $safeName . $safeSpec . '</div>'
-                    . '<div class="small text-muted"><i class="fa fa-phone-alt mr-1"></i>' . $safePhone . '</div></div>'
-                    . '<button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-3 fw-800">Select</button>'
-                    . '</div>';
+                $safeSpec = $k->specialty ? '<span class="badge badge-light border text-muted ml-2">'.e($k->specialty).'</span>' : '';
+                $html .= '<div class="karigar-item p-3 mb-2 border rounded d-flex justify-content-between align-items-center" style="cursor:pointer;border-radius:12px!important;" onclick="assignToKarigar('.$safeId.', '.$jsName.')">'
+                    .'<div><div class="fw-800 text-dark">'.$safeName.$safeSpec.'</div>'
+                    .'<div class="small text-muted"><i class="fa fa-phone-alt mr-1"></i>'.$safePhone.'</div></div>'
+                    .'<button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-3 fw-800">Select</button>'
+                    .'</div>';
             }
         }
 

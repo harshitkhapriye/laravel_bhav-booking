@@ -131,7 +131,8 @@
                 }
                 $accOpen = true;
             @endphp
-            @php $jrcShopJs = ['name' => $jrcBr->branch_name ?? $jrcBr->name ?? 'Your shop name', 'addr' => $jrcBr->address ?? 'Shop address', 'phone' => $jrcBr->mobile_no ?? '', 'gst' => $jrcBr->gst_num ?? '']; @endphp
+            {{-- NEW ADDITION (myapp10): shop details fallback to config/shop.php --}}
+            @php $jrcShopJs = ['name' => $jrcBr->branch_name ?? $jrcBr->name ?? config('shop.name', 'Your shop name'), 'addr' => $jrcBr->address ?? config('shop.address', 'Shop address'), 'phone' => $jrcBr->mobile_no ?? config('shop.mobile', ''), 'gst' => $jrcBr->gst_num ?? config('shop.gst_num', '')]; @endphp
             <script>window.JOS_SHOP = {!! json_encode($jrcShopJs, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) !!};</script>
             <div class="jos-col">
                 @if (count($jrcLocalKeys))
@@ -170,7 +171,7 @@
                                                 </button>
                                                 <div class="jos-acc-b">
                                                     @foreach ($fields as $key => $f)
-                                                        @include('vendors.orders.settings.field', ['key' => $key, 'f' => $f, 'val' => $settings[$key] ?? ($f['default'] ?? null)])
+                                                        @include('vendors.orders.settings.field', ['key' => $key, 'f' => $f, 'val' => $settings[$key] ?? ($f['default'] ?? null), 'mpinIsSet' => $mpinIsSet ?? false])
                                                     @endforeach
                                                 </div>
                                             </div>
@@ -178,8 +179,12 @@
                                         @else
                                             <div class="jos-sec">
                                                 @if($section)<h4>{{ $section }}</h4>@endif
+                                                {{-- NEW ADDITION (myapp10): Calculation snapshot note --}}
+                                                @if($section === 'Calculation')
+                                                    <p class="small text-muted mb-2" style="font-weight:600;">Changes apply to new orders only; saved orders keep their own calculation.</p>
+                                                @endif
                                                 @foreach ($fields as $key => $f)
-                                                    @include('vendors.orders.settings.field', ['key' => $key, 'f' => $f, 'val' => $settings[$key] ?? ($f['default'] ?? null)])
+                                                    @include('vendors.orders.settings.field', ['key' => $key, 'f' => $f, 'val' => $settings[$key] ?? ($f['default'] ?? null), 'mpinIsSet' => $mpinIsSet ?? false])
                                                 @endforeach
                                             </div>
                                         @endif

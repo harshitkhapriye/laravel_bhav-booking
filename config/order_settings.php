@@ -97,7 +97,7 @@ return [
         'fine_formula'  => ['category' => 'rules', 'section' => 'Calculation', 'type' => 'select', 'label' => 'Fine weight formula', 'help' => 'How fine weight is worked out', 'default' => 'tunch_wastage', 'applied' => 'senior',
                             'options' => ['tunch_wastage' => 'Net × Touch% + Wastage (gm)', 'tunch' => 'Net × Touch% (no wastage)']],
         'amount_round'  => ['category' => 'rules', 'section' => 'Calculation', 'type' => 'select', 'label' => 'Round item amount', 'help' => 'Rounding for each item total', 'default' => '1', 'applied' => 'senior',
-                            'options' => ['1' => 'To nearest ₹1', '10' => 'To nearest ₹10']],
+                            'options' => ['0' => 'No rounding', '1' => 'To nearest ₹1', '10' => 'To nearest ₹10']],
         'making_type'   => ['category' => 'rules', 'section' => 'Item weight and amount', 'type' => 'select', 'label' => 'Making charge type', 'help' => 'Selected when you add a new item', 'default' => 'per_gram', 'applied' => 'ui',
                             'options' => ['per_gram' => 'Per gram', 'fixed' => 'Fixed amount']],
         'default_metal' => ['category' => 'rules', 'section' => 'Item weight and amount', 'type' => 'select', 'label' => 'Default metal', 'help' => 'Metal selected in a new order', 'default' => 'GOLD', 'applied' => 'ui',

@@ -5,8 +5,6 @@ namespace Tests\Feature;
 use App\Models\Bank;
 use App\Models\Customer;
 use App\Models\DailyRate;
-use App\Models\JewelleryProduct;
-use App\Models\JewelleryType;
 use App\Models\Karigar;
 use App\Models\Order;
 use App\Models\OrderItem;

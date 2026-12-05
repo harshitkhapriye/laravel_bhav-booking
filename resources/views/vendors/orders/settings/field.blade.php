@@ -52,6 +52,24 @@
                 </select>
             @elseif ($type === 'number')
                 <span class="jos-num"><input type="number" min="{{ $f['min'] ?? 0 }}" max="{{ $f['max'] ?? '' }}" value="{{ $val }}"> {{ $f['suffix'] ?? '' }}</span>
+            @elseif ($type === 'mpin')
+                {{-- NEW ADDITION (myapp10): Delete M-PIN control (never exposes PIN or hash) --}}
+                <div class="jos-mpin-wrap" style="min-width:250px;">
+                    <div class="mb-2">
+                        <span class="badge {{ !empty($mpinIsSet) ? 'badge-success' : 'badge-secondary' }}" id="jos-mpin-status">
+                            {{ !empty($mpinIsSet) ? 'M-PIN is set' : 'M-PIN not set (default in use)' }}
+                        </span>
+                    </div>
+                    <div id="jos-mpin-cur-wrap" class="mb-1" style="{{ !empty($mpinIsSet) ? '' : 'display:none;' }}">
+                        <input type="password" class="jos-in jos-mpin-cur" placeholder="Current M-PIN" minlength="4" maxlength="6" inputmode="numeric" autocomplete="off">
+                    </div>
+                    <div class="mb-1">
+                        <input type="password" class="jos-in jos-mpin-new" placeholder="New M-PIN (4-6 digits)" minlength="4" maxlength="6" inputmode="numeric" autocomplete="off">
+                    </div>
+                    <div>
+                        <input type="password" class="jos-in jos-mpin-conf" placeholder="Confirm New M-PIN" minlength="4" maxlength="6" inputmode="numeric" autocomplete="off">
+                    </div>
+                </div>
             @else
                 <input type="text" class="jos-in" maxlength="{{ $f['max'] ?? 255 }}" value="{{ $val }}">
             @endif

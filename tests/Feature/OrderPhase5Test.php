@@ -6,11 +6,8 @@ use App\Models\Bank;
 use App\Models\Customer;
 use App\Models\Karigar;
 use App\Models\Order;
-use App\Models\OrderBill;
-use App\Models\OrderItem;
 use App\Models\OrderKarigarAssignment;
 use App\Models\OrderLog;
-use App\Models\OrderPayment;
 use App\Models\OrderSetting;
 use App\Services\OrderService;
 use Database\Seeders\BankSeeder;
@@ -41,7 +38,7 @@ class OrderPhase5Test extends TestCase
             'customer_no' => Customer::generateNextCustomerNo(),
             'name' => 'Phase5 Customer',
             'party_type' => 'CUSTOMER',
-            'mobile' => '9' . str_pad((string) random_int(100000000, 999999999), 9, '0', STR_PAD_LEFT),
+            'mobile' => '9'.str_pad((string) random_int(100000000, 999999999), 9, '0', STR_PAD_LEFT),
             'city' => 'Indore',
             'address' => 'Sarafa Bazaar, Indore',
         ], $overrides));

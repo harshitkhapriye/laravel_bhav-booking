@@ -21,7 +21,9 @@ use Illuminate\Support\Facades\Storage;
 class OrderSetting extends Model
 {
     protected $table = 'order_settings';
+
     protected $fillable = ['shop_id', 'settings'];
+
     protected $casts = ['settings' => 'array'];
 
     /** per-request cache: shop_id => non-sensitive settings */
@@ -263,24 +265,24 @@ class OrderSetting extends Model
                 continue;
             }
             if (! preg_match('#^data:image/(png|jpe?g|webp|svg\+xml)(;charset=[\w-]+)?(;base64)?,(.*)$#s', $v, $m)) {
-                throw new \InvalidArgumentException(($f['label'] ?? $key) . ': choose a PNG, JPG, SVG or WEBP image');
+                throw new \InvalidArgumentException(($f['label'] ?? $key).': choose a PNG, JPG, SVG or WEBP image');
             }
             $bin = $m[3] ? base64_decode($m[4], true) : rawurldecode($m[4]);
             if ($bin === false || $bin === '') {
-                throw new \InvalidArgumentException(($f['label'] ?? $key) . ': the image could not be read');
+                throw new \InvalidArgumentException(($f['label'] ?? $key).': the image could not be read');
             }
             if (strlen($bin) > (int) ($f['max_kb'] ?? 1024) * 1024) {
-                throw new \InvalidArgumentException(($f['label'] ?? $key) . ': keep the image under ' . (int) ($f['max_kb'] ?? 1024) . ' KB');
+                throw new \InvalidArgumentException(($f['label'] ?? $key).': keep the image under '.(int) ($f['max_kb'] ?? 1024).' KB');
             }
             $ext = ['png' => 'png', 'jpg' => 'jpg', 'jpeg' => 'jpg', 'webp' => 'webp', 'svg+xml' => 'svg'][$m[1]];
             if ($ext === 'svg' && preg_match('/<script|on\w+\s*=|javascript:/i', $bin)) {
-                throw new \InvalidArgumentException(($f['label'] ?? $key) . ': this SVG is not allowed');
+                throw new \InvalidArgumentException(($f['label'] ?? $key).': this SVG is not allowed');
             }
-            $path = 'order_settings/shop_' . $shopId . '/' . $key . '_' . date('YmdHis') . '_' . substr(md5($bin), 0, 6) . '.' . $ext;
+            $path = 'order_settings/shop_'.$shopId.'/'.$key.'_'.date('YmdHis').'_'.substr(md5($bin), 0, 6).'.'.$ext;
             Storage::disk('public')->put($path, $bin);
             if (! empty($old[$key]) && static::isStoredImage($old[$key])) {
                 $oldPath = ltrim(preg_replace('#^.*?/storage/#', '', $old[$key]), '/');
-                if (str_starts_with($oldPath, 'order_settings/shop_' . $shopId . '/')) {
+                if (str_starts_with($oldPath, 'order_settings/shop_'.$shopId.'/')) {
                     Storage::disk('public')->delete($oldPath);
                 }
             }

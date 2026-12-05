@@ -10,7 +10,6 @@ use App\Models\OrderBill;
 use App\Models\OrderItem;
 use App\Models\OrderKarigarAssignment;
 use App\Models\OrderLog;
-use App\Models\OrderPayment;
 use App\Models\OrderSetting;
 use App\Services\OrderService;
 use Database\Seeders\BankSeeder;
@@ -41,9 +40,9 @@ class OrderPhase4Test extends TestCase
     {
         return Customer::create(array_merge([
             'customer_no' => Customer::generateNextCustomerNo(),
-            'name' => 'Phase4 Customer ' . Str::upper(Str::random(4)),
+            'name' => 'Phase4 Customer '.Str::upper(Str::random(4)),
             'party_type' => 'CUSTOMER',
-            'mobile' => '9' . str_pad((string) random_int(100000000, 999999999), 9, '0', STR_PAD_LEFT),
+            'mobile' => '9'.str_pad((string) random_int(100000000, 999999999), 9, '0', STR_PAD_LEFT),
             'city' => 'Indore',
             'address' => 'Sarafa Bazaar, Indore',
         ], $overrides));
@@ -276,7 +275,7 @@ class OrderPhase4Test extends TestCase
         OrderSetting::forShop();
 
         for ($i = 0; $i < 2; $i++) {
-            $this->createRealOrder(['order_date' => '2026-12-0' . ($i + 1)]);
+            $this->createRealOrder(['order_date' => '2026-12-0'.($i + 1)]);
         }
 
         DB::flushQueryLog();

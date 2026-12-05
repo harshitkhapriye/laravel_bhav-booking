@@ -156,8 +156,13 @@
                 <div class="tot-row"><span>Advance Adjusted</span><span>-₹{{ number_format((float) $bill->advance_adjusted, 2) }}</span></div>
                 <div class="tot-row"><span>Paid Now</span><span>-₹{{ number_format((float) $bill->paid_now, 2) }}</span></div>
                 <div class="tot-row grand">
-                    <span>{{ (float) $bill->balance < 0 ? 'Refund' : 'Balance' }}</span>
-                    <span>₹{{ number_format(abs((float) $bill->balance), 2) }}</span>
+                    @if((float) $bill->balance < 0)
+                        <span>Refund</span>
+                        <span>Refund ₹{{ number_format(abs((float) $bill->balance), 2) }}</span>
+                    @else
+                        <span>Balance</span>
+                        <span>₹{{ number_format((float) $bill->balance, 2) }}</span>
+                    @endif
                 </div>
             </div>
         </div>

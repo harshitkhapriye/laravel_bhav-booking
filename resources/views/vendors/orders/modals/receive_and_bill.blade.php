@@ -53,7 +53,7 @@
                     <div class="col-6"><strong>Customer:</strong> <span id="bill_cust_name">-</span></div>
                     <div class="col-6 text-right"><strong>Items + Misc:</strong> ₹<span id="bill_gross_total">0.00</span></div>
                     <div class="col-6"><strong>Advance Adjusted:</strong> ₹<span id="bill_adv_adj">0.00</span></div>
-                    <div class="col-6 text-right"><strong>Net Balance:</strong> ₹<span id="bill_net_balance" class="text-danger font-weight-bold">0.00</span></div>
+                    <div class="col-6 text-right"><strong id="bill_bal_label">Net Balance:</strong> <span id="bill_net_balance" class="text-danger font-weight-bold">₹0.00</span></div>
                 </div>
                 <div class="row">
                     <div class="col-md-4 form-group">
@@ -83,6 +83,11 @@
                         <label class="small font-weight-bold">Remark</label>
                         <input type="text" id="bill_remark" class="form-control form-control-sm" placeholder="Delivery remark">
                     </div>
+                </div>
+                {{-- NEW ADDITION (myapp10): explicit refund opt-in when balance is negative --}}
+                <div class="form-check mb-0">
+                    <input type="checkbox" class="form-check-input" id="bill_allow_refund" value="1">
+                    <label class="form-check-label small font-weight-bold text-warning" for="bill_allow_refund">Allow refund (negative balance)</label>
                 </div>
             </div>
             <div class="modal-footer border-0">
@@ -169,8 +174,14 @@ $(function () {
         var disc = parseFloat($('#bill_discount').val()) || 0;
         var cash = parseFloat($('#bill_cash_paid').val()) || 0;
         var online = parseFloat($('#bill_online_paid').val()) || 0;
-        var bal = Math.max(0, gross - disc - adv - cash - online);
-        $('#bill_net_balance').text(bal.toFixed(2));
+        var rawBal = gross - disc - adv - cash - online;
+        if (rawBal < 0) {
+            $('#bill_bal_label').text('Refund:');
+            $('#bill_net_balance').removeClass('text-danger').addClass('text-warning').text('Refund ₹' + Math.abs(rawBal).toFixed(2));
+        } else {
+            $('#bill_bal_label').text('Net Balance:');
+            $('#bill_net_balance').removeClass('text-warning').addClass('text-danger').text('₹' + rawBal.toFixed(2));
+        }
     }
 
     $(document).on('click', '.ju-bill-deliver-btn', function (e) {
@@ -193,6 +204,7 @@ $(function () {
         $('#bill_online_paid').val('0');
         $('#bill_bank_id').val('');
         $('#bill_remark').val('');
+        $('#bill_allow_refund').prop('checked', false);
         recalcBillModal();
         $('#billDeliverModal').modal('show');
     });
@@ -213,6 +225,7 @@ $(function () {
                 online_paid: $('#bill_online_paid').val(),
                 bank_id: $('#bill_bank_id').val(),
                 remark: $('#bill_remark').val(),
+                allow_refund: $('#bill_allow_refund').is(':checked') ? 1 : 0,
                 request_token: $('#bill_request_token').val()
             },
             success: function (res) {

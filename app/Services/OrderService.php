@@ -22,9 +22,7 @@ use Illuminate\Validation\ValidationException;
 
 class OrderService
 {
-    public function __construct(protected OrderCalculator $calculator)
-    {
-    }
+    public function __construct(protected OrderCalculator $calculator) {}
 
     /**
      * Create a new order with items, ORDER_ADVANCE payments, and audit log inside a DB transaction.
@@ -521,7 +519,7 @@ class OrderService
             if ($blocked !== []) {
                 $message = count($ids) === 1
                     ? 'This order is with the karigar and cannot be deleted'
-                    : 'Cannot delete: ' . implode(', ', $blocked) . ' is with the karigar and cannot be deleted.';
+                    : 'Cannot delete: '.implode(', ', $blocked).' is with the karigar and cannot be deleted.';
 
                 throw new DomainException($message, 422);
             }
@@ -624,7 +622,7 @@ class OrderService
     {
         $kw = trim((string) ($filters['keyword'] ?? ''));
         if ($kw !== '') {
-            $like = '%' . addcslashes($kw, '%_\\') . '%';
+            $like = '%'.addcslashes($kw, '%_\\').'%';
             $query->where(function (Builder $q) use ($like): void {
                 $q->where('order_unique', 'like', $like)
                     ->orWhere('custo_name', 'like', $like)
@@ -1020,6 +1018,12 @@ class OrderService
             $lockedOrder = Order::where('id', $order->id)->lockForUpdate()->firstOrFail();
             $fromStage = $lockedOrder->stage;
             $oldStatus = (int) $lockedOrder->status;
+            $oldValues = [
+                'total_making' => (float) $lockedOrder->total_making,
+                'total_payable' => (float) $lockedOrder->total_payable,
+                'balance_due' => (float) $lockedOrder->balance_due,
+                'status' => $oldStatus,
+            ];
 
             $itemsPayload = (array) ($validated['items'] ?? []);
             if ($itemsPayload === []) {
@@ -1185,9 +1189,13 @@ class OrderService
                 'action' => 'RECEIVED',
                 'from_stage' => $fromStage,
                 'to_stage' => $lockedOrder->fresh()->stage,
+                'old_values' => $oldValues,
                 'new_values' => [
                     'received_item_ids' => $receivedIds,
+                    'total_making' => $newTotalMaking,
                     'total_payable' => $newTotalPayable,
+                    'balance_due' => $newBalanceDue,
+                    'status' => $newStatus,
                 ],
                 'remark' => trim((string) ($validated['remark'] ?? '')) ?: 'Item(s) received from karigar',
                 'user_id' => $userId,

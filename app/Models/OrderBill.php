@@ -62,7 +62,7 @@ class OrderBill extends Model
         }
 
         $lastBill = $query->first();
-        $pattern = '/' . preg_quote($prefix, '/') . '(\d+)/i';
+        $pattern = '/'.preg_quote($prefix, '/').'(\d+)/i';
 
         if ($lastBill && preg_match($pattern, $lastBill->bill_no, $matches)) {
             $nextNumber = intval($matches[1]) + 1;
