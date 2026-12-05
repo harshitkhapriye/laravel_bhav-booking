@@ -91,6 +91,11 @@ class OrderSetting extends Model
         return static::$cache[$id] = $merged;
     }
 
+    public static function clearCache(): void
+    {
+        static::$cache = [];
+    }
+
     public static function get(string $key, $default = null, ?int $shopId = null)
     {
         $schema = static::schema();

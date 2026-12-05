@@ -32,6 +32,8 @@ class OrderItem extends Model
         'making_charge',
         'making_type',
         'labor_charge',
+        'making_total',
+        'metal_value',
         'total_amount',
         'item_remarks',
         'status',
@@ -52,6 +54,8 @@ class OrderItem extends Model
         'rate' => 'decimal:2',
         'making_charge' => 'decimal:2',
         'labor_charge' => 'decimal:2',
+        'making_total' => 'decimal:2',
+        'metal_value' => 'decimal:2',
         'total_amount' => 'decimal:2',
     ];
 

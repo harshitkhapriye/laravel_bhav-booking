@@ -30,6 +30,9 @@ class Order extends Model
         'delivery_date',
         'is_urgent',
         'rate_type',
+        'making_weight_basis',
+        'fine_formula',
+        'amount_round',
         'metal_rate',
         'making_rate',
         'total_making',
@@ -70,6 +73,7 @@ class Order extends Model
     protected $casts = [
         'shop_id' => 'integer',
         'is_urgent' => 'boolean',
+        'amount_round' => 'integer',
         'metal_rate' => 'decimal:2',
         'making_rate' => 'decimal:2',
         'total_making' => 'decimal:2',

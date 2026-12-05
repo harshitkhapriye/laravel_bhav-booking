@@ -27,7 +27,14 @@ class OrderPhase4Test extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        OrderSetting::clearCache();
         $this->seed(BankSeeder::class);
+    }
+
+    protected function tearDown(): void
+    {
+        OrderSetting::clearCache();
+        parent::tearDown();
     }
 
     protected function makeCustomer(array $overrides = []): Customer
@@ -62,7 +69,7 @@ class OrderPhase4Test extends TestCase
             'qty' => 1,
             'gross_wt' => 10.000,
             'less_wt' => 1.000,
-            'wastage_per' => 0.200,
+            'wastage' => 0.200,
             'rate' => 7000.00,
             'making_charge' => 400.00,
             'making_type' => 'per_gram',
@@ -464,7 +471,7 @@ class OrderPhase4Test extends TestCase
             'gross_wt' => 12.000,
             'less_wt' => 2.000,
             'touch' => 91.60,
-            'wastage_per' => 0.200,
+            'wastage' => 0.200,
             'rate' => 7000.00,
             'making_type' => 'fixed',
             'making_charge' => 2500.00,
@@ -482,10 +489,10 @@ class OrderPhase4Test extends TestCase
         $this->assertStringContainsString('Royal Kundan Set', $html);
         $this->assertStringContainsString('(Fixed)', $html);
         $this->assertStringContainsString('20.000', $html); // net = 10 * 2
-        $this->assertStringContainsString('18.360', $html); // fine = 9.18 * 2
+        $this->assertStringContainsString('18.720', $html); // fine = (9.16 + 0.20) * 2
         $this->assertStringContainsString($bank->name, $html);
         $this->assertStringContainsString('Gold advance', $html);
-        $this->assertStringContainsString('1,11,320', $html); // balance_due
+        $this->assertStringContainsString('1,13,840', $html); // balance_due = 133840 - 20000
         $this->assertStringContainsString(number_format((float) $order1->misc_charges, 0), $html);
         $this->assertDatabaseHas('order_logs', [
             'order_id' => $order1->id,
@@ -515,5 +522,179 @@ class OrderPhase4Test extends TestCase
         $this->postJson(route('vendor.orders.bulk_print'), ['ids' => range(1, 51)])
             ->assertStatus(422)
             ->assertJsonPath('message', 'Maximum 50 orders can be printed at once.');
+    }
+
+    public function test_receipt_detail_bulk_print_keep_saved_making_after_setting_change_and_fallback_for_null(): void
+    {
+        OrderSetting::saveForShop([
+            'making_weight_basis' => 'gross',
+            'fine_formula' => 'tunch_wastage',
+            'amount_round' => '1',
+            'print_columns' => ['item', 'net', 'fine', 'making', 'amount'],
+        ]);
+
+        // Gross = 12, Net = 10, Touch = 91.6, Wastage = 0.2 -> Fine = 9.360
+        // Rate = 7000 -> metal_value = 65520.00
+        // Making = 500/g * 12 (gross) = 6000.00 -> total_amount = 71520.00
+        // + 250 misc = 71770.00 total_payable
+        $order = $this->createRealOrder([
+            'misc_charges' => 250.00,
+            'cash_adv' => 1000.00,
+            'online_adv' => 0.00,
+            'online_adv_list' => [],
+        ], [
+            'product_name' => 'Snapshot Kada',
+            'qty' => 1,
+            'gross_wt' => 12.000,
+            'less_wt' => 2.000,
+            'touch' => 91.60,
+            'wastage' => 0.200,
+            'rate' => 7000.00,
+            'making_type' => 'per_gram',
+            'making_charge' => 500.00,
+            'labor_charge' => 0.00,
+        ]);
+
+        $this->assertSame('gross', $order->making_weight_basis);
+        $this->assertSame('tunch_wastage', $order->fine_formula);
+        $this->assertSame(1, $order->amount_round);
+
+        $savedItem = $order->items->first();
+        $this->assertSame('6000.00', (string) $savedItem->making_total);
+        $this->assertSame('65520.00', (string) $savedItem->metal_value);
+
+        // Change global setting to net basis (which would make per_gram = 500 * 10 = 5000 if recalculated)
+        OrderSetting::saveForShop([
+            'making_weight_basis' => 'net',
+            'print_columns' => ['item', 'net', 'fine', 'making', 'amount'],
+        ]);
+
+        // 1. Single receipt must still show ₹6,000 making and ₹71,770 total
+        $receiptHtml = $this->get(route('vendor.orders.print', $order))->assertOk()->getContent();
+        $this->assertStringContainsString('₹6,000', $receiptHtml);
+        $this->assertStringContainsString('₹65,520', $receiptHtml);
+        $this->assertStringContainsString('₹71,770', $receiptHtml);
+        $this->assertStringNotContainsString('₹5,000', $receiptHtml);
+
+        // 2. Detail modal must still show saved 6,000.00 making and 65,520.00 metal value
+        $detailHtml = $this->get(route('vendor.orders.detail', $order))->assertOk()->getContent();
+        $this->assertStringContainsString('6,000.00', $detailHtml);
+        $this->assertStringContainsString('65,520.00', $detailHtml);
+        $this->assertStringNotContainsString('5,000.00', $detailHtml);
+
+        // 3. Bulk print must still show saved 6,000.00 making and 65,520.00 metal value
+        $bulkHtml = $this->post(route('vendor.orders.bulk_print'), ['ids' => (string) $order->id])->assertOk()->getContent();
+        $this->assertStringContainsString('6,000.00', $bulkHtml);
+        $this->assertStringContainsString('65,520.00', $bulkHtml);
+        $this->assertStringNotContainsString('5,000.00', $bulkHtml);
+
+        // 4. Legacy order where making_weight_basis is NULL falls back to current calculation (net -> 5,000)
+        $legacyCust = $this->makeCustomer(['name' => 'Legacy Customer']);
+        $legacyOrder = Order::create([
+            'shop_id' => 1,
+            'order_unique' => Order::nextOrderNo(),
+            'customer_id' => $legacyCust->id,
+            'custo_type' => 'c',
+            'custo_name' => $legacyCust->name,
+            'custo_phone' => $legacyCust->mobile,
+            'order_date' => '2026-11-15',
+            'making_weight_basis' => null,
+            'fine_formula' => null,
+            'amount_round' => null,
+            'total_making' => 5000.00,
+            'total_payable' => 70520.00,
+            'balance_due' => 70520.00,
+            'status' => Order::STATUS_PENDING,
+        ]);
+        OrderItem::create([
+            'order_id' => $legacyOrder->id,
+            'sort_order' => 1,
+            'metal_type' => 'GOLD',
+            'product_name' => 'Legacy Ring',
+            'touch' => 91.60,
+            'qty' => 1,
+            'gross_wt' => 12.000,
+            'less_wt' => 2.000,
+            'net_wt' => 10.000,
+            'wastage_per' => 0.200,
+            'fine_wt' => 9.360,
+            'rate' => 7000.00,
+            'making_charge' => 500.00,
+            'making_type' => 'per_gram',
+            'labor_charge' => 0.00,
+            'making_total' => 0.00,
+            'metal_value' => 0.00,
+            'total_amount' => 70520.00,
+            'status' => 'pending',
+        ]);
+
+        $legacyReceiptHtml = $this->get(route('vendor.orders.print', $legacyOrder))->assertOk()->getContent();
+        $this->assertStringContainsString('Legacy Ring', $legacyReceiptHtml);
+        $this->assertStringContainsString('₹5,000', $legacyReceiptHtml);
+        $this->assertStringContainsString('₹65,520', $legacyReceiptHtml);
+
+        $legacyDetailHtml = $this->get(route('vendor.orders.detail', $legacyOrder))->assertOk()->getContent();
+        $this->assertStringContainsString('5,000.00', $legacyDetailHtml);
+        $this->assertStringContainsString('65,520.00', $legacyDetailHtml);
+
+        $legacyBulkHtml = $this->post(route('vendor.orders.bulk_print'), ['ids' => (string) $legacyOrder->id])->assertOk()->getContent();
+        $this->assertStringContainsString('5,000.00', $legacyBulkHtml);
+        $this->assertStringContainsString('65,520.00', $legacyBulkHtml);
+    }
+
+    public function test_mpin_and_hash_never_appear_in_delete_detail_print_or_settings_responses(): void
+    {
+        $pin = '8642';
+        $wrongPin = '9753';
+        $saveRes = $this->postJson(route('vendor.orders.settings.save'), [
+            'settings' => [
+                'delete_mpin' => $pin,
+                'delete_mpin_confirmation' => $pin,
+            ],
+        ]);
+        $saveRes->assertOk();
+
+        $rawSettings = json_decode((string) DB::table('order_settings')->where('shop_id', 1)->value('settings'), true);
+        $hash = (string) ($rawSettings['delete_mpin'] ?? '');
+        $this->assertNotEmpty($hash);
+        $this->assertNotSame($pin, $hash);
+
+        $this->assertStringNotContainsString($pin, $saveRes->getContent());
+        $this->assertStringNotContainsString($hash, $saveRes->getContent());
+        $this->assertArrayNotHasKey('delete_mpin', (array) $saveRes->json('settings'));
+
+        $settingsPage = $this->get(route('vendor.orders.settings'))->assertOk()->getContent();
+        $this->assertStringNotContainsString($pin, $settingsPage);
+        $this->assertStringNotContainsString($hash, $settingsPage);
+
+        $order = $this->createRealOrder();
+
+        $detailHtml = $this->get(route('vendor.orders.detail', $order))->assertOk()->getContent();
+        $this->assertStringNotContainsString($pin, $detailHtml);
+        $this->assertStringNotContainsString($hash, $detailHtml);
+
+        $printHtml = $this->get(route('vendor.orders.print', $order))->assertOk()->getContent();
+        $this->assertStringNotContainsString($pin, $printHtml);
+        $this->assertStringNotContainsString($hash, $printHtml);
+
+        $bulkPrintHtml = $this->post(route('vendor.orders.bulk_print'), ['ids' => (string) $order->id])->assertOk()->getContent();
+        $this->assertStringNotContainsString($pin, $bulkPrintHtml);
+        $this->assertStringNotContainsString($hash, $bulkPrintHtml);
+
+        RateLimiter::clear('order-delete-mpin:guest|127.0.0.1');
+
+        $wrongDeleteRes = $this->deleteJson(route('vendor.orders.destroy', $order), ['mpin' => $wrongPin])->assertStatus(422);
+        $this->assertStringNotContainsString($wrongPin, $wrongDeleteRes->getContent());
+        $this->assertStringNotContainsString($pin, $wrongDeleteRes->getContent());
+        $this->assertStringNotContainsString($hash, $wrongDeleteRes->getContent());
+
+        $okDeleteRes = $this->deleteJson(route('vendor.orders.destroy', $order), ['mpin' => $pin])->assertOk();
+        $this->assertStringNotContainsString($pin, $okDeleteRes->getContent());
+        $this->assertStringNotContainsString($hash, $okDeleteRes->getContent());
+
+        $allLogs = json_encode(OrderLog::all()->toArray());
+        $this->assertStringNotContainsString($pin, (string) $allLogs);
+        $this->assertStringNotContainsString($wrongPin, (string) $allLogs);
+        $this->assertStringNotContainsString($hash, (string) $allLogs);
     }
 }

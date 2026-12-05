@@ -370,7 +370,36 @@
               </div>
             </td>
             <td class="text-left">
+              @php
+                $bpHasSnapshot = $order->making_weight_basis !== null;
+                $bpFallbackBasis = class_exists(\App\Models\OrderSetting::class)
+                    ? ((string) \App\Models\OrderSetting::get('making_weight_basis', 'gross') === 'net' ? 'net' : 'gross')
+                    : 'gross';
+              @endphp
               @foreach($order->items as $item)
+                @php
+                  $bpq = $item->qty ?: 1;
+                  $bpmkType = (string) ($item->making_type ?? 'per_gram');
+                  $bpmkRate = (float) ($item->making_charge ?? 0);
+                  $bplabRate = (float) ($item->labor_charge ?? 0);
+                  if ($bpHasSnapshot) {
+                      $bpMakingTotal = (float) ($item->making_total ?? 0);
+                      $bpMetalValue = (float) ($item->metal_value ?? 0);
+                  } else {
+                      $bpBasisWt = $bpFallbackBasis === 'net' ? (float) $item->net_wt : (float) $item->gross_wt;
+                      $bpMakingTotal = match ($bpmkType) {
+                          'per_piece' => round(($bpmkRate * $bpq) + ($bplabRate * $bpq), 2),
+                          'fixed' => round($bpmkRate + ($bplabRate * $bpq), 2),
+                          default => round(($bpmkRate * $bpBasisWt * $bpq) + ($bplabRate * $bpq), 2),
+                      };
+                      $bpMetalValue = round((float) $item->fine_wt * (float) ($item->rate ?? 0) * $bpq, 2);
+                  }
+                  $bpmkLabel = match ($bpmkType) {
+                      'per_piece' => '/pc',
+                      'fixed' => 'Fixed',
+                      default => '/gm',
+                  };
+                @endphp
                 <div class="item-box">
                   <div class="item-name">{{ $item->product_name }}</div>
                   <div class="item-specs">
@@ -384,6 +413,12 @@
                     | Net: {{ number_format($item->net_wt, 3) }}g 
                     | Wastage: {{ number_format($item->wastage_per, 3) }}g
                     | Fine: {{ number_format($item->fine_wt, 3) }}g
+                  </div>
+                  {{-- NEW ADDITION (myapp10): saved item making_total & metal_value (with legacy NULL-basis fallback) --}}
+                  <div class="item-specs" style="color: #475569; margin-top: 1px;">
+                    Metal: ₹{{ number_format($bpMetalValue, 2) }}
+                    | Making: ₹{{ number_format($bpMakingTotal, 2) }} ({{ $bpmkLabel }})
+                    | Total: ₹{{ number_format((float) $item->total_amount, 2) }}
                   </div>
                 </div>
               @endforeach

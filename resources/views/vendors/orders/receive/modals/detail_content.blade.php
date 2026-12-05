@@ -91,11 +91,36 @@
         <div class="jp-vsec">
             <h5><span class="jp-ic"><svg viewBox="0 0 24 24"><use href="#ji-box"></use></svg></span>Items ({{ $dItems->count() }})</h5>
             <div class="jp-vitems">
+                @php
+                    $dHasSnapshot = $order->making_weight_basis !== null;
+                    $dFallbackBasis = class_exists(\App\Models\OrderSetting::class)
+                        ? ((string) \App\Models\OrderSetting::get('making_weight_basis', 'gross') === 'net' ? 'net' : 'gross')
+                        : 'gross';
+                @endphp
                 @foreach($order->items as $item)
+                    @php
+                        $iq = $item->qty ?: 1;
+                        $imkType = (string) ($item->making_type ?? 'per_gram');
+                        $imkRate = (float) ($item->making_charge ?? 0);
+                        $ilabRate = (float) ($item->labor_charge ?? 0);
+                        if ($dHasSnapshot) {
+                            $itemMakingTotal = (float) ($item->making_total ?? 0);
+                            $itemMetalValue = (float) ($item->metal_value ?? 0);
+                        } else {
+                            $ibasisWt = $dFallbackBasis === 'net' ? (float) $item->net_wt : (float) $item->gross_wt;
+                            $itemMakingTotal = match ($imkType) {
+                                'per_piece' => round(($imkRate * $iq) + ($ilabRate * $iq), 2),
+                                'fixed' => round($imkRate + ($ilabRate * $iq), 2),
+                                default => round(($imkRate * $ibasisWt * $iq) + ($ilabRate * $iq), 2),
+                            };
+                            $itemMetalValue = round((float) $item->fine_wt * (float) ($item->rate ?? 0) * $iq, 2);
+                        }
+                    @endphp
                     <div class="jp-vitem">
                         <span class="jp-in"><b>{{ $item->product_name }}</b><small>Qty {{ $item->qty }} · {{ ucfirst(strtolower($item->metal_type)) }} {{ $item->touch }}% · {{ strtoupper($item->jewellery_type) }}@if($item->size) · Size {{ $item->size }}@endif</small></span>
                         <span class="jp-iw" style="text-align:right;font-weight:700">{{ number_format($item->gross_wt, 3) }} g<small>Net {{ number_format($item->net_wt, 3) }} · Fine {{ number_format($item->fine_wt, 3) }} g</small></span>
-                        <b class="jp-amt-k">₹{{ number_format($item->making_charge, 2) }}<small style="display:block;font-size:10.5px;color:var(--muted);font-weight:600">{{ $item->making_type == 'fixed' ? 'Making fixed' : ($item->making_type == 'per_piece' ? 'Making /pc' : 'Making /g') }}@if($item->labor_charge > 0) · Labour ₹{{ number_format($item->labor_charge, 2) }}@endif</small></b>
+                        {{-- NEW ADDITION (myapp10): display saved making_total & metal_value (with legacy NULL-basis fallback) --}}
+                        <b class="jp-amt-k">₹{{ number_format($itemMakingTotal, 2) }}<small style="display:block;font-size:10.5px;color:var(--muted);font-weight:600">Rate ₹{{ number_format($item->making_charge, 2) }} ({{ $imkType == 'fixed' ? 'Fixed' : ($imkType == 'per_piece' ? '/pc' : '/g') }})@if($item->labor_charge > 0) · Labour ₹{{ number_format($item->labor_charge, 2) }}@endif @if($itemMetalValue > 0) · Metal ₹{{ number_format($itemMetalValue, 2) }}@endif</small></b>
                         @if($item->status == 'in_process')
                             <span class="jp-pc jp-p">With karigar</span>
                         @elseif($item->status == 'completed' || $item->status == 'received')

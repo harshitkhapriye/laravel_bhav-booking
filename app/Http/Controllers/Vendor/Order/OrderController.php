@@ -473,10 +473,10 @@ class OrderController extends Controller
         $candidates = [];
         if (is_array($rawIds)) {
             $candidates = $rawIds;
-        } elseif (is_string($rawIds) && trim($rawIds) !== '') {
-            $candidates = explode(',', $rawIds);
-        } elseif (is_string($rawCsv) && trim($rawCsv) !== '') {
-            $candidates = explode(',', $rawCsv);
+        } elseif (is_scalar($rawIds) && trim((string) $rawIds) !== '') {
+            $candidates = explode(',', (string) $rawIds);
+        } elseif (is_scalar($rawCsv) && trim((string) $rawCsv) !== '') {
+            $candidates = explode(',', (string) $rawCsv);
         }
 
         return array_values(array_unique(array_filter(

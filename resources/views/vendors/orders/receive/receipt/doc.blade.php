@@ -42,8 +42,9 @@
     };
     $jrcG = fn ($v) => (float) $v > 0 ? number_format((float) $v, 3) : '—';
 
-    /* items -> one row each (values already x qty, like the old receipt) */
-    // NEW ADDITION (myapp10): align making calculation with OrderCalculator (making_weight_basis & making_type) and preserve making_type label
+    /* items -> one row each (use saved making_total / metal_value when order snapshot exists; fallback only when making_weight_basis is NULL) */
+    // NEW ADDITION (myapp10): prefer saved making_total & metal_value columns; fallback to current setting only for legacy NULL-basis orders
+    $jrcHasSnapshot = $order->making_weight_basis !== null;
     $jrcMakingBasis = ($S['making_weight_basis'] ?? 'gross') === 'net' ? 'net' : 'gross';
     $jrcRows = [];
     foreach ($order->items as $it) {
@@ -53,12 +54,19 @@
         $gross = (float) $it->gross_wt * $q; $net = (float) $it->net_wt * $q;
         $mkType = (string) ($it->making_type ?? 'per_gram');
         $mkRate = (float) ($it->making_charge ?? 0);
-        $basisWt = $jrcMakingBasis === 'net' ? (float) $it->net_wt : (float) $it->gross_wt;
-        $mk = match ($mkType) {
-            'per_piece' => round($mkRate * $q, 2),
-            'fixed' => round($mkRate, 2),
-            default => round($mkRate * $basisWt * $q, 2),
-        };
+        $labRate = (float) ($it->labor_charge ?? 0);
+        if ($jrcHasSnapshot) {
+            $mk = (float) ($it->making_total ?? 0);
+            $metalVal = (float) ($it->metal_value ?? 0);
+        } else {
+            $basisWt = $jrcMakingBasis === 'net' ? (float) $it->net_wt : (float) $it->gross_wt;
+            $mk = match ($mkType) {
+                'per_piece' => round(($mkRate * $q) + ($labRate * $q), 2),
+                'fixed' => round($mkRate + ($labRate * $q), 2),
+                default => round(($mkRate * $basisWt * $q) + ($labRate * $q), 2),
+            };
+            $metalVal = round((float) $it->fine_wt * (float) ($it->rate ?? 0) * $q, 2);
+        }
         $mkLabel = match ($mkType) {
             'per_piece' => '/pc',
             'fixed' => 'Fixed',
@@ -69,8 +77,8 @@
         $jrcRows[] = [
             'item' => $it->product_name, 'purity' => $pur, 'qty' => $q, 'size' => $it->size ?: '',
             'gross' => $gross, 'less' => max(0, $gross - $net), 'net' => $net, 'wastage' => (float) ($it->wastage_per ?? 0) * $q,
-            'fine' => (float) $it->fine_wt * $q, 'making' => $mk, 'making_label' => $mkLabel, 'labour' => (float) ($it->labor_charge ?? 0) * $q,
-            'remark' => $it->item_remarks ?? '', 'amount' => $amt !== null ? (float) $amt : null,
+            'fine' => (float) $it->fine_wt * $q, 'making' => $mk, 'making_label' => $mkLabel, 'metal_value' => $metalVal,
+            'labour' => $labRate * $q, 'remark' => $it->item_remarks ?? '', 'amount' => $amt !== null ? (float) $amt : null,
         ];
     }
     $jrcCols = array_values((array) $S['print_columns']) ?: ['item', 'amount'];
@@ -145,6 +153,9 @@
             @php $det = collect($jrcSub)->map(function ($k) use ($r, $jrcShort, $jrcCell) { $v = strip_tags((string) $jrcCell($k, $r)); return $v !== '—' && $v !== '' ? ($jrcShort[$k] ?? '') . $v : null; })->filter()->implode(' · '); @endphp
             <div class="t-it"><div class="t-r"><span>{{ $i + 1 }}. {{ $r['item'] }}</span>@if($jrcAmtOn)<b>{!! $jrcCell('amount', $r) !!}</b>@endif</div>
                 @if($det)<small>{{ $det }}</small>@endif
+                @if($r['metal_value'] > 0 || (!in_array('making', $jrcCols) && $r['making'] > 0))
+                    <small>@if($r['metal_value'] > 0)Metal {{ $jrcInr($r['metal_value']) }}@endif @if(!in_array('making', $jrcCols) && $r['making'] > 0)@if($r['metal_value'] > 0) · @endif Making {{ $jrcInr($r['making']) }} ({{ $r['making_label'] }})@endif</small>
+                @endif
                 @if($r['remark'] && in_array('remark', $jrcCols))<small>Note: {{ $r['remark'] }}</small>@endif</div>
         @endforeach
         <div class="t-sep"></div>
@@ -194,7 +205,7 @@
             <tbody>
                 @foreach ($jrcRows as $i => $r)
                     <tr><td class="c">{{ $i + 1 }}</td>@foreach($jrcCols as $k)
-                        <td class="{{ in_array($k, $jrcNum) ? 'r' : '' }}">@if($k === 'item')<b>{{ $r['item'] }}</b>@if($r['remark'] && !in_array('remark', $jrcCols))<small>{{ $r['remark'] }}</small>@endif @else{!! $jrcCell($k, $r) !!}@endif</td>
+                        <td class="{{ in_array($k, $jrcNum) ? 'r' : '' }}">@if($k === 'item')<b>{{ $r['item'] }}</b>@if($r['remark'] && !in_array('remark', $jrcCols))<small>{{ $r['remark'] }}</small>@endif @if($r['metal_value'] > 0 || (!in_array('making', $jrcCols) && $r['making'] > 0))<small>@if($r['metal_value'] > 0)Metal {{ $jrcInr($r['metal_value']) }}@endif @if(!in_array('making', $jrcCols) && $r['making'] > 0)@if($r['metal_value'] > 0) · @endif Making {{ $jrcInr($r['making']) }} ({{ $r['making_label'] }})@endif</small>@endif @else{!! $jrcCell($k, $r) !!}@endif</td>
                     @endforeach</tr>
                 @endforeach
             </tbody>
