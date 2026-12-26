@@ -145,3 +145,4 @@ Route::get('/orders', function () {
 })->name('orders.index');
 
 require __DIR__.'/orders.php';
+require __DIR__.'/stock_summary.php';

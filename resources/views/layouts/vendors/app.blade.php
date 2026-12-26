@@ -164,6 +164,10 @@
                 <i class="fa fa-users"></i>
                 <span>Parties</span>
             </a>
+            <a href="{{ route('vendor.stock_summary.index') }}" class="{{ request()->routeIs('vendor.stock_summary.*') ? 'active' : '' }}">
+                <i class="fa fa-layer-group"></i>
+                <span>All Stock Summary</span>
+            </a>
         </nav>
     </aside>
 
